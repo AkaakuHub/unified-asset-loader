@@ -1,167 +1,105 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+	BrowserArtifactCollection,
+	type BrowserArtifactRequest,
+	type BrowserArtifactRetention,
+} from '../application/browserArtifactCollection.ts';
 import {
 	type BrowserArtifactCollectionEntry,
 	createBrowserArtifactCollectionEntries,
-	reduceBrowserArtifactCollection,
 } from '../domain/browserArtifactCollectionState.ts';
-import type { ContentArtifactLoadProgress } from '../domain/contentArtifactLoadProgress.ts';
-import { unknownErrorMessage } from '../domain/unknownErrorMessage.ts';
-
-type BrowserArtifactLoader<Loaded> = (
-	signal: AbortSignal,
-	reportProgress: (progress: ContentArtifactLoadProgress) => void,
-	reportCacheWriteFailure: (message: string) => void,
-) => Promise<Loaded | null>;
-
-type BrowserArtifactRequest<Loaded> = Readonly<{
-	identity: string;
-	load: BrowserArtifactLoader<Loaded>;
-}>;
-
-type BrowserArtifactCollectionState<Loaded> = Readonly<{
-	requestSetIdentity: string;
-	loads: ReadonlyMap<string, BrowserArtifactCollectionEntry<Loaded>>;
-}>;
 
 export function useBrowserArtifacts<Loaded>(input: {
 	enabled: boolean;
 	requests: readonly BrowserArtifactRequest<Loaded>[];
 	abortSignal?: AbortSignal;
 	abortOnFailure?: boolean;
-	retainLoaded?: boolean;
+	retainLoaded?: BrowserArtifactRetention;
 	onLoadFailure?(cause: unknown): void;
 }): Readonly<{
 	loads: ReadonlyMap<string, BrowserArtifactCollectionEntry<Loaded>>;
 	retry: () => void;
 }> {
 	const [retryKey, setRetryKey] = useState(0);
+	const { enabled, abortSignal, abortOnFailure, retainLoaded } = input;
+	const scope = useMemo(
+		() => ({ enabled, abortSignal, abortOnFailure, retainLoaded, retryKey }),
+		[enabled, abortSignal, abortOnFailure, retainLoaded, retryKey],
+	);
 	const requestIdentities = input.requests.map(({ identity }) => identity);
 	if (new Set(requestIdentities).size !== requestIdentities.length)
 		throw new Error('Browser artifact request identity is duplicated');
-	const requestSetIdentity = `${JSON.stringify(requestIdentities)}:${String(retryKey)}`;
-	const retained = useRef({
-		retryKey,
-		abortSignal: input.abortSignal,
-		entries: new Map<string, BrowserArtifactCollectionEntry<Loaded>>(),
-	});
-	const reusable =
-		input.enabled &&
-		input.retainLoaded === true &&
-		retained.current.retryKey === retryKey &&
-		retained.current.abortSignal === input.abortSignal
-			? retained.current.entries
-			: undefined;
-	const loadersRef = useRef(new Map<string, BrowserArtifactLoader<Loaded>>());
+	const requestSetIdentity = JSON.stringify(requestIdentities);
+	const requestsRef = useRef(input.requests);
+	requestsRef.current = input.requests;
 	const onLoadFailureRef = useRef(input.onLoadFailure);
-	loadersRef.current = new Map(
-		input.requests.map(({ identity, load }) => [identity, load]),
-	);
 	onLoadFailureRef.current = input.onLoadFailure;
-	const [state, setState] = useState<BrowserArtifactCollectionState<Loaded>>({
-		requestSetIdentity,
-		loads: createBrowserArtifactCollectionEntries(requestIdentities),
-	});
+	const collectionRef = useRef<{
+		scope: typeof scope;
+		collection: BrowserArtifactCollection<Loaded>;
+		update(
+			setIdentity: string,
+			requests: readonly BrowserArtifactRequest<Loaded>[],
+		): void;
+	} | null>(null);
+	const [state, setState] = useState<{
+		scope: typeof scope;
+		requestSetIdentity: string;
+		loads: ReadonlyMap<string, BrowserArtifactCollectionEntry<Loaded>>;
+	} | null>(null);
+
 	useEffect(() => {
-		const abort = new AbortController();
-		const activeLoaders = new Map(loadersRef.current);
-		const activeIdentities = [...activeLoaders.keys()];
-		const previous = retained.current;
-		const entries =
-			input.enabled &&
-			input.retainLoaded &&
-			previous.retryKey === retryKey &&
-			previous.abortSignal === input.abortSignal
-				? previous.entries
-				: new Map<string, BrowserArtifactCollectionEntry<Loaded>>();
-		retained.current = { retryKey, abortSignal: input.abortSignal, entries };
-		let loads = createBrowserArtifactCollectionEntries(
-			activeIdentities,
-			entries,
-		);
-		setState({ requestSetIdentity, loads });
-		if (!input.enabled) return () => abort.abort();
-		const abortPendingLoads = () => {
-			abort.abort(input.abortSignal?.reason);
-			updateLoads({
-				type: 'fail-pending',
-				message: 'Browser artifact collection load was aborted',
-			});
-		};
-		if (input.abortSignal?.aborted) {
-			abortPendingLoads();
+		if (!scope.enabled) {
+			setState(null);
 			return;
 		}
-		input.abortSignal?.addEventListener('abort', abortPendingLoads, {
-			once: true,
+		let currentSet = '';
+		const collection = new BrowserArtifactCollection<Loaded>({
+			...(scope.abortSignal === undefined
+				? {}
+				: { abortSignal: scope.abortSignal }),
+			...(scope.abortOnFailure === undefined
+				? {}
+				: { abortOnFailure: scope.abortOnFailure }),
+			...(scope.retainLoaded === undefined
+				? {}
+				: { retainLoaded: scope.retainLoaded }),
+			onUpdate: (loads) =>
+				setState({ scope, requestSetIdentity: currentSet, loads }),
+			onLoadFailure: (cause) => onLoadFailureRef.current?.(cause),
 		});
-		for (const identity of activeIdentities) {
-			if (entries.has(identity)) continue;
-			const load = activeLoaders.get(identity);
-			if (load === undefined)
-				throw new Error('Browser artifact loader is absent');
-			void load(
-				abort.signal,
-				(progress) => {
-					if (!abort.signal.aborted)
-						updateLoads({ type: 'progress', identity, progress });
-				},
-				(message) => {
-					if (!abort.signal.aborted)
-						updateLoads({ type: 'cache-write-failed', identity, message });
-				},
-			).then(
-				(value) => {
-					if (!abort.signal.aborted)
-						updateLoads({ type: 'completed', identity, value });
-				},
-				(cause: unknown) => {
-					if (abort.signal.aborted) return;
-					const message = unknownErrorMessage(cause);
-					updateLoads({ type: 'failed', identity, message });
-					onLoadFailureRef.current?.(cause);
-					if (input.abortOnFailure) {
-						updateLoads({
-							type: 'fail-pending',
-							message: `Browser artifact collection was aborted after ${identity} failed: ${message}`,
-						});
-						abort.abort(cause);
-					}
-				},
-			);
-		}
-		return () => {
-			input.abortSignal?.removeEventListener('abort', abortPendingLoads);
-			abort.abort();
+		const managed = {
+			scope,
+			collection,
+			update: (
+				nextSet: string,
+				requests: readonly BrowserArtifactRequest<Loaded>[],
+			) => {
+				currentSet = nextSet;
+				collection.update(requests);
+			},
 		};
+		collectionRef.current = managed;
+		return () => {
+			collectionRef.current = null;
+			collection.close();
+		};
+	}, [scope]);
+	useEffect(() => {
+		const managed = collectionRef.current;
+		if (managed?.scope === scope)
+			managed.update(requestSetIdentity, requestsRef.current);
+	}, [scope, requestSetIdentity]);
 
-		function updateLoads(
-			event: Parameters<typeof reduceBrowserArtifactCollection<Loaded>>[1],
-		): void {
-			loads = reduceBrowserArtifactCollection(loads, event);
-			if (
-				input.retainLoaded &&
-				event.type === 'completed' &&
-				event.value !== null
-			) {
-				const entry = loads.get(event.identity);
-				if (entry !== undefined) entries.set(event.identity, entry);
-			}
-			setState({ requestSetIdentity, loads });
-		}
-	}, [
-		input.abortOnFailure,
-		input.abortSignal,
-		input.enabled,
-		input.retainLoaded,
-		requestSetIdentity,
-		retryKey,
-	]);
 	const retry = useCallback(() => setRetryKey((current) => current + 1), []);
+	const current = collectionRef.current;
 	return {
 		loads:
-			state.requestSetIdentity === requestSetIdentity
+			state?.scope === scope && state.requestSetIdentity === requestSetIdentity
 				? state.loads
-				: createBrowserArtifactCollectionEntries(requestIdentities, reusable),
+				: current?.scope === scope
+					? current.collection.preview(requestIdentities)
+					: createBrowserArtifactCollectionEntries(requestIdentities),
 		retry,
 	};
 }
@@ -169,7 +107,7 @@ export function useBrowserArtifacts<Loaded>(input: {
 export function useBrowserArtifact<Loaded>(input: {
 	enabled: boolean;
 	identity: string;
-	load: BrowserArtifactLoader<Loaded>;
+	load: BrowserArtifactRequest<Loaded>['load'];
 }): BrowserArtifactCollectionEntry<Loaded> & Readonly<{ retry: () => void }> {
 	const collection = useBrowserArtifacts({
 		enabled: input.enabled,
