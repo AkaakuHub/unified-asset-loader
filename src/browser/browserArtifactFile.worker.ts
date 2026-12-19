@@ -74,7 +74,7 @@ self.addEventListener('message', (event: MessageEvent<Request>) => {
 				id: event.data.id,
 				ok: false,
 				name: cause instanceof Error ? cause.name : 'Error',
-				message: unknownErrorMessage(cause),
+				message: `OPFS file ${event.data.operation}: ${unknownErrorMessage(cause)}`,
 			};
 			self.postMessage(response);
 		},
@@ -135,7 +135,7 @@ async function read(artifact: Artifact): Promise<WorkerResult> {
 	if (!inspected.inspection.complete) return inspected.inspection;
 	if (inspected.binaryHandle === null)
 		throw new Error('Browser artifact OPFS complete file is absent');
-	const access = await createSyncAccessHandle(inspected.binaryHandle);
+	const access = await createSyncAccessHandle(inspected.binaryHandle, 'asset');
 	try {
 		if (access.getSize() !== artifact.size)
 			throw new Error('Browser artifact OPFS file length differs');
@@ -184,10 +184,13 @@ async function write(
 			const completionHandle = await directory.getFileHandle(completionName, {
 				create: true,
 			});
-			const binaryAccess = await createSyncAccessHandle(binaryHandle);
+			const binaryAccess = await createSyncAccessHandle(binaryHandle, 'asset');
 			let completionAccess: BrowserArtifactSyncAccessHandle | undefined;
 			try {
-				completionAccess = await createSyncAccessHandle(completionHandle);
+				completionAccess = await createSyncAccessHandle(
+					completionHandle,
+					'completion record',
+				);
 				const completion = createBrowserArtifactFileCompletion(chunkCount);
 				if (
 					completionAccess.getSize() === completion.byteLength &&
@@ -232,10 +235,23 @@ async function write(
 
 async function createSyncAccessHandle(
 	handle: FileSystemFileHandle,
+	label: string,
 ): Promise<BrowserArtifactSyncAccessHandle> {
 	if (!supportsSyncAccess(handle))
 		throw new Error('Browser artifact OPFS sync access is unavailable');
-	return await handle.createSyncAccessHandle();
+	try {
+		return await handle.createSyncAccessHandle();
+	} catch (cause) {
+		throw Object.assign(
+			new Error(
+				`createSyncAccessHandle (${label}): ${unknownErrorMessage(cause)}`,
+				{
+					cause,
+				},
+			),
+			{ name: cause instanceof Error ? cause.name : 'Error' },
+		);
+	}
 }
 
 function supportsSyncAccess(

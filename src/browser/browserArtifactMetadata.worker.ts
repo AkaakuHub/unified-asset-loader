@@ -79,7 +79,7 @@ async function respond(request: BrowserArtifactMetadataRequest): Promise<void> {
 			id: request.id,
 			ok: false,
 			name: cause instanceof Error ? cause.name : 'Error',
-			message: unknownErrorMessage(cause),
+			message: `OPFS metadata ${request.operation}: ${unknownErrorMessage(cause)}`,
 		};
 		self.postMessage(response);
 	}
