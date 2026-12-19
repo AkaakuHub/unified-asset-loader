@@ -185,8 +185,9 @@ async function write(
 				create: true,
 			});
 			const binaryAccess = await createSyncAccessHandle(binaryHandle);
-			const completionAccess = await createSyncAccessHandle(completionHandle);
+			let completionAccess: BrowserArtifactSyncAccessHandle | undefined;
 			try {
+				completionAccess = await createSyncAccessHandle(completionHandle);
 				const completion = createBrowserArtifactFileCompletion(chunkCount);
 				if (
 					completionAccess.getSize() === completion.byteLength &&
@@ -219,8 +220,11 @@ async function write(
 				binaryAccess.flush();
 				completionAccess.flush();
 			} finally {
-				binaryAccess.close();
-				completionAccess.close();
+				try {
+					completionAccess?.close();
+				} finally {
+					binaryAccess.close();
+				}
 			}
 		},
 	);
