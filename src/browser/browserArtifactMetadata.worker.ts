@@ -396,13 +396,7 @@ async function readAlias(
 		directories.aliases,
 		browserArtifactAliasStorageKey(alias),
 	);
-	if (file === null) return null;
-	const parsed = parseBrowserArtifactCachedAlias(
-		JSON.parse(await file.getFile().then((value) => value.text())),
-	);
-	if (parsed === null || parsed.alias !== alias)
-		throw new Error('Browser artifact OPFS alias record is invalid');
-	return parsed;
+	return file === null ? null : await readAliasFile(file.name, file);
 }
 
 async function readArtifact(
@@ -413,13 +407,7 @@ async function readArtifact(
 		directories.artifacts,
 		artifactFileName(artifactKey),
 	);
-	if (file === null) return null;
-	const parsed = parseBrowserArtifactCachedArtifact(
-		JSON.parse(await file.getFile().then((value) => value.text())),
-	);
-	if (parsed === null || parsed.artifactKey !== artifactKey)
-		throw new Error('Browser artifact OPFS manifest is invalid');
-	return parsed;
+	return file === null ? null : await readArtifactFile(file.name, file);
 }
 
 async function readAllAliases(
@@ -437,10 +425,10 @@ async function readAllAliases(
 async function readAliasFile(
 	name: string,
 	handle: FileSystemFileHandle,
-): Promise<BrowserArtifactCachedAlias> {
-	const alias = parseBrowserArtifactCachedAlias(
-		JSON.parse(await handle.getFile().then((file) => file.text())),
-	);
+): Promise<BrowserArtifactCachedAlias | null> {
+	const file = await handle.getFile();
+	if (file.size === 0) return null;
+	const alias = parseBrowserArtifactCachedAlias(JSON.parse(await file.text()));
 	if (alias === null || name !== browserArtifactAliasStorageKey(alias.alias))
 		throw new Error('Browser artifact OPFS alias record is invalid');
 	return alias;
@@ -462,7 +450,10 @@ async function readDirectoryJsonFiles<Result>(
 	directory: FileSystemDirectoryHandle,
 	maximumConcurrent: number,
 	invalidEntryMessage: string,
-	readFile: (name: string, handle: FileSystemFileHandle) => Promise<Result>,
+	readFile: (
+		name: string,
+		handle: FileSystemFileHandle,
+	) => Promise<Result | null>,
 ): Promise<readonly Result[]> {
 	const files: Array<readonly [string, FileSystemFileHandle]> = [];
 	for await (const [name, handle] of directory.entries()) {
@@ -470,17 +461,22 @@ async function readDirectoryJsonFiles<Result>(
 			throw new Error(invalidEntryMessage);
 		files.push([name, handle]);
 	}
-	return await mapWithConcurrency(files, maximumConcurrent, ([name, handle]) =>
-		readFile(name, handle),
+	const entries = await mapWithConcurrency(
+		files,
+		maximumConcurrent,
+		([name, handle]) => readFile(name, handle),
 	);
+	return entries.filter((entry): entry is Result => entry !== null);
 }
 
 async function readArtifactFile(
 	name: string,
 	handle: FileSystemFileHandle,
-): Promise<BrowserArtifactCachedArtifact> {
+): Promise<BrowserArtifactCachedArtifact | null> {
+	const file = await handle.getFile();
+	if (file.size === 0) return null;
 	const artifact = parseBrowserArtifactCachedArtifact(
-		JSON.parse(await handle.getFile().then((file) => file.text())),
+		JSON.parse(await file.text()),
 	);
 	if (artifact === null || name !== artifactFileName(artifact.artifactKey))
 		throw new Error('Browser artifact OPFS manifest is invalid');
@@ -531,10 +527,10 @@ async function writeJson(
 	const file = await directory.getFileHandle(name, { create: true });
 	const access = await createSyncAccessHandle(file);
 	try {
-		access.truncate(0);
-		const written = access.write(bytes);
+		const written = access.write(bytes, { at: 0 });
 		if (written !== bytes.byteLength)
 			throw new Error('Browser artifact OPFS metadata write was partial');
+		access.truncate(written);
 		access.flush();
 	} finally {
 		access.close();
