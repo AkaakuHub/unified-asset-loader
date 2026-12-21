@@ -104,10 +104,13 @@ async function inspectFile(artifact: Artifact): Promise<
 	const chunkCount = browserArtifactChunkCount(artifact.size);
 	const directory = await openDirectory();
 	const [binaryHandle, completionHandle] = await Promise.all([
-		findFile(directory, browserArtifactBinaryFileName(artifact.artifactKey)),
 		findFile(
 			directory,
-			browserArtifactCompletionFileName(artifact.artifactKey),
+			await browserArtifactBinaryFileName(artifact.artifactKey),
+		),
+		findFile(
+			directory,
+			await browserArtifactCompletionFileName(artifact.artifactKey),
 		),
 	]);
 	if (binaryHandle === null || completionHandle === null)
@@ -168,8 +171,8 @@ async function write(
 			throw new Error('Browser artifact OPFS chunk identity differs');
 	}
 
-	const binaryName = browserArtifactBinaryFileName(artifact.artifactKey);
-	const completionName = browserArtifactCompletionFileName(
+	const binaryName = await browserArtifactBinaryFileName(artifact.artifactKey);
+	const completionName = await browserArtifactCompletionFileName(
 		artifact.artifactKey,
 	);
 	let step = 'openDirectory';

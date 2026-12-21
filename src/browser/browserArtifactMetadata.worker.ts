@@ -11,7 +11,10 @@ import {
 	removeBrowserArtifactFromEvictionInventory,
 	selectOldestAvailableBrowserArtifact,
 } from '../domain/browserArtifactCacheRecord.ts';
-import { browserArtifactAliasStorageKey } from '../domain/browserArtifactCacheStorageKey.ts';
+import {
+	browserArtifactAliasStorageKey,
+	maximumOpfsFileNameBytes,
+} from '../domain/browserArtifactCacheStorageKey.ts';
 import { unknownErrorMessage } from '../domain/unknownErrorMessage.ts';
 import type {
 	BrowserArtifactMetadataEntry,
@@ -303,9 +306,9 @@ async function removeArtifact(
 			.filter((alias) => alias.artifactKey === artifactKey)
 			.map(({ alias }) => removeAlias(directories, alias)),
 	);
-	const manifest = artifactFileName(artifactKey);
-	const binary = browserArtifactBinaryFileName(artifactKey);
-	const completion = browserArtifactCompletionFileName(artifactKey);
+	const manifest = await browserArtifactAliasStorageKey(artifactKey);
+	const binary = await browserArtifactBinaryFileName(artifactKey);
+	const completion = await browserArtifactCompletionFileName(artifactKey);
 	await trackBrowserOpfsUsage(
 		browserArtifactOpfsDirectoryName,
 		directories.root,
@@ -394,7 +397,7 @@ async function readAlias(
 ): Promise<BrowserArtifactCachedAlias | null> {
 	const file = await findFile(
 		directories.aliases,
-		browserArtifactAliasStorageKey(alias),
+		await browserArtifactAliasStorageKey(alias),
 	);
 	return file === null ? null : await readAliasFile(file.name, file);
 }
@@ -405,7 +408,7 @@ async function readArtifact(
 ): Promise<BrowserArtifactCachedArtifact | null> {
 	const file = await findFile(
 		directories.artifacts,
-		artifactFileName(artifactKey),
+		await browserArtifactAliasStorageKey(artifactKey),
 	);
 	return file === null ? null : await readArtifactFile(file.name, file);
 }
@@ -429,7 +432,10 @@ async function readAliasFile(
 	const file = await handle.getFile();
 	if (file.size === 0) return null;
 	const alias = parseBrowserArtifactCachedAlias(JSON.parse(await file.text()));
-	if (alias === null || name !== browserArtifactAliasStorageKey(alias.alias))
+	if (
+		alias === null ||
+		name !== (await browserArtifactAliasStorageKey(alias.alias))
+	)
 		throw new Error('Browser artifact OPFS alias record is invalid');
 	return alias;
 }
@@ -459,6 +465,7 @@ async function readDirectoryJsonFiles<Result>(
 	for await (const [name, handle] of directory.entries()) {
 		if (handle.kind !== 'file' || !name.endsWith('.json'))
 			throw new Error(invalidEntryMessage);
+		if (name.length > maximumOpfsFileNameBytes) continue;
 		files.push([name, handle]);
 	}
 	const entries = await mapWithConcurrency(
@@ -478,7 +485,10 @@ async function readArtifactFile(
 	const artifact = parseBrowserArtifactCachedArtifact(
 		JSON.parse(await file.text()),
 	);
-	if (artifact === null || name !== artifactFileName(artifact.artifactKey))
+	if (
+		artifact === null ||
+		name !== (await browserArtifactAliasStorageKey(artifact.artifactKey))
+	)
 		throw new Error('Browser artifact OPFS manifest is invalid');
 	return artifact;
 }
@@ -487,7 +497,7 @@ async function persistAlias(
 	directories: CacheDirectories,
 	alias: BrowserArtifactCachedAlias,
 ): Promise<void> {
-	const name = browserArtifactAliasStorageKey(alias.alias);
+	const name = await browserArtifactAliasStorageKey(alias.alias);
 	await trackBrowserOpfsUsage(
 		browserArtifactOpfsDirectoryName,
 		directories.root,
@@ -503,7 +513,7 @@ async function persistArtifact(
 	directories: CacheDirectories,
 	artifact: BrowserArtifactCachedArtifact,
 ): Promise<void> {
-	const name = artifactFileName(artifact.artifactKey);
+	const name = await browserArtifactAliasStorageKey(artifact.artifactKey);
 	await trackBrowserOpfsUsage(
 		browserArtifactOpfsDirectoryName,
 		directories.root,
@@ -583,7 +593,7 @@ async function removeAlias(
 	directories: CacheDirectories,
 	alias: string,
 ): Promise<void> {
-	const name = browserArtifactAliasStorageKey(alias);
+	const name = await browserArtifactAliasStorageKey(alias);
 	await trackBrowserOpfsUsage(
 		browserArtifactOpfsDirectoryName,
 		directories.root,
@@ -593,8 +603,4 @@ async function removeAlias(
 		],
 		() => removeFile(directories.aliases, name),
 	);
-}
-
-function artifactFileName(artifactKey: string): string {
-	return `${encodeURIComponent(artifactKey)}.json`;
 }
