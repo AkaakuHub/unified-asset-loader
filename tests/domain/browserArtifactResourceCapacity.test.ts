@@ -4,6 +4,7 @@ import {
 	browserArtifactResourceCapacity,
 	browserArtifactResponseActiveBytes,
 	browserArtifactTransferActiveBytes,
+	browserArtifactWriteBatchSize,
 } from '../../src/domain/browserArtifactResourceCapacity.ts';
 
 describe('browser artifact resource capacity', () => {
@@ -67,4 +68,25 @@ test('artifact全容量ではなく同時取得するrange batchだけを保持�
 
 test('フルレスポンスは実サイズを同時保持量にする', () => {
 	expect(browserArtifactResponseActiveBytes(80_000)).toBe(80_000);
+});
+
+test('保存バッチはCPU・メモリ・端末の準備上限を超えない', () => {
+	const size = (
+		hardwareConcurrency: number,
+		deviceMemoryGibibytes: number | undefined,
+		platform: string,
+	) =>
+		browserArtifactWriteBatchSize(
+			browserArtifactResourceCapacity({
+				hardwareConcurrency,
+				deviceMemoryGibibytes,
+				platform,
+			}),
+		);
+	expect(size(1, 0.25, 'Linux')).toBe(1);
+	expect(size(6, undefined, 'iPhone')).toBe(1);
+	expect(size(4, 2, 'Linux')).toBe(2);
+	expect(size(16, 8, 'MacIntel')).toBe(4);
+	expect(size(64, 8, 'Linux')).toBe(8);
+	expect(size(128, 0.25, 'Linux')).toBe(8);
 });

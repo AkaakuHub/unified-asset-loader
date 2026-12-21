@@ -1,10 +1,12 @@
 import { describe, expect, test } from 'bun:test';
 import {
 	browserArtifactFileCompletionByteLength,
+	clearTruncatedChunks,
 	createBrowserArtifactFileCompletion,
 	markBrowserArtifactFileChunksComplete,
 	parseBrowserArtifactFileCompletion,
 } from '../../src/domain/browserArtifactFileCompletion.ts';
+import { contentAddressedArtifactChunkSize as chunk } from '../../src/domain/contentAddressedArtifact.ts';
 
 describe('browser artifact file completion', () => {
 	test('chunk完了状態をbit単位で保持する', () => {
@@ -37,4 +39,17 @@ describe('browser artifact file completion', () => {
 			markBrowserArtifactFileChunksComplete(2, completion, [2]),
 		).toThrow('Artifact completion chunk indexes are invalid');
 	});
+});
+
+test('切り詰められた末尾の完了記録だけを無効化する', () => {
+	const bytes = Uint8Array.of(255, 3);
+	const size = 9 * chunk + 7;
+	expect(clearTruncatedChunks(bytes, size, size)).toBe(false);
+	expect(clearTruncatedChunks(bytes, size - 1, size)).toBe(true);
+	expect([...bytes]).toEqual([255, 1]);
+	expect(clearTruncatedChunks(bytes, 8 * chunk, size)).toBe(true);
+	expect([...bytes]).toEqual([255, 0]);
+	expect(clearTruncatedChunks(bytes, 8 * chunk, size)).toBe(false);
+	expect(clearTruncatedChunks(bytes, size + 1, size)).toBe(true);
+	expect([...bytes]).toEqual([0, 0]);
 });

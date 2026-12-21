@@ -17,7 +17,7 @@ type ContentAddressedArtifactChunkRange = Readonly<{
 }>;
 
 export function contentAddressedArtifactChunkRanges(
-	reference: ContentAddressedArtifactReference,
+	reference: Pick<ContentAddressedArtifactReference, 'size'>,
 	indexes: readonly number[],
 ): readonly ContentAddressedArtifactChunkRange[] {
 	const chunkCount = browserArtifactChunkCount(reference.size);
@@ -43,7 +43,7 @@ export function contentAddressedArtifactChunkRanges(
 }
 
 export function contentAddressedArtifactExistingBytes(
-	reference: ContentAddressedArtifactReference,
+	reference: Pick<ContentAddressedArtifactReference, 'size'>,
 	missingIndexes: readonly number[],
 ): number {
 	const missingBytes = contentAddressedArtifactChunkRanges(

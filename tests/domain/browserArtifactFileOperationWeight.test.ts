@@ -1,9 +1,14 @@
 import { expect, test } from 'bun:test';
 import { browserArtifactFileOperationWeight } from '../../src/domain/browserArtifactFileOperationWeight.ts';
 
-test('保存済みbinary読込はartifact容量に関係なく1worker枠を使う', () => {
+test('管理情報だけの確認と全バイトを確保する読込で重みを分ける', () => {
 	expect(browserArtifactFileOperationWeight({ kind: 'inspect' })).toBe(1);
-	expect(browserArtifactFileOperationWeight({ kind: 'read' })).toBe(1);
+	expect(
+		browserArtifactFileOperationWeight({
+			kind: 'read',
+			byteLength: 16_777_216,
+		}),
+	).toBe(16_777_216);
 });
 
 test('未保存chunk書込は保持する実byte数をweightにする', () => {

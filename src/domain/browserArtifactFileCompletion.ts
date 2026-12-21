@@ -1,3 +1,26 @@
+import { contentAddressedArtifactChunkSize } from './contentAddressedArtifact.ts';
+
+export function clearTruncatedChunks(
+	bytes: Uint8Array,
+	size: number,
+	expected: number,
+): boolean {
+	if (size === expected) return false;
+	const count =
+		size > expected ? 0 : Math.floor(size / contentAddressedArtifactChunkSize);
+	const start = Math.floor(count / 8);
+	let changed = false;
+	for (let index = start; index < bytes.length; index += 1) {
+		const mask = index === start ? (1 << (count % 8)) - 1 : 0;
+		const value = bytes[index] ?? 0;
+		if ((value & mask) !== value) {
+			bytes[index] = value & mask;
+			changed = true;
+		}
+	}
+	return changed;
+}
+
 export function browserArtifactFileCompletionByteLength(
 	chunkCount: number,
 ): number {

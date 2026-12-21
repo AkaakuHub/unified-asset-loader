@@ -84,3 +84,18 @@ export function browserArtifactResponseActiveBytes(
 		throw new Error('Browser artifact response size is invalid');
 	return artifactSize;
 }
+
+export function browserArtifactWriteBatchSize(
+	capacity: BrowserArtifactResourceCapacity,
+) {
+	return Math.max(
+		1,
+		Math.min(
+			capacity.sourcePreparationParallelism,
+			capacity.rangeParallelism,
+			Math.floor(
+				capacity.maximumActiveBytes / contentAddressedArtifactChunkSize,
+			),
+		),
+	);
+}

@@ -5,6 +5,7 @@ import {
 } from '../domain/browserArtifactCache.ts';
 import { browserArtifactStorageNames } from '../domain/browserArtifactCacheStorageKey.ts';
 import {
+	clearTruncatedChunks,
 	createBrowserArtifactFileCompletion,
 	markBrowserArtifactFileChunksComplete,
 	parseBrowserArtifactFileCompletion,
@@ -113,15 +114,12 @@ async function inspectFile(artifact: Artifact): Promise<
 	]);
 	let completion: ReturnType<typeof parseBrowserArtifactFileCompletion>;
 	try {
-		completion = parseBrowserArtifactFileCompletion(
-			chunkCount,
-			new Uint8Array(await completionFile.arrayBuffer()),
-		);
+		const bytes = new Uint8Array(await completionFile.arrayBuffer());
+		clearTruncatedChunks(bytes, binaryFile.size, artifact.size);
+		completion = parseBrowserArtifactFileCompletion(chunkCount, bytes);
 	} catch {
 		return { inspection: missingAll(chunkCount), binaryHandle: null };
 	}
-	if (completion.complete && binaryFile.size !== artifact.size)
-		return { inspection: missingAll(chunkCount), binaryHandle: null };
 	return { inspection: completion, binaryHandle };
 }
 
@@ -211,11 +209,26 @@ async function write(
 							throw new Error(
 								'Browser artifact OPFS completion read was partial',
 							);
+						if (clearTruncatedChunks(completion, binarySize, artifact.size)) {
+							step = 'completion.invalidate';
+							if (
+								completionAccess.write(completion, { at: 0 }) !==
+								completion.byteLength
+							)
+								throw new Error(
+									'Browser artifact OPFS invalidation was partial',
+								);
+							completionAccess.flush();
+						}
 					} else {
-						step = 'bin.truncate';
-						binaryAccess.truncate(0);
-						step = 'completion.truncate';
-						completionAccess.truncate(0);
+						if (completionSize > 0) {
+							step = 'completion.truncate';
+							completionAccess.truncate(0);
+						}
+						if (binarySize > 0) {
+							step = 'bin.truncate';
+							binaryAccess.truncate(0);
+						}
 					}
 					for (const chunk of chunks) {
 						const bytes = new Uint8Array(chunk.bytes);
@@ -231,22 +244,16 @@ async function write(
 						completion,
 						indexes,
 					);
-					if (
-						parseBrowserArtifactFileCompletion(chunkCount, completion).complete
-					) {
-						step = 'bin.truncate';
-						binaryAccess.truncate(artifact.size);
-					}
-					step = 'completion.truncate';
-					completionAccess.truncate(0);
+					step = 'bin.flush';
+					binaryAccess.flush();
 					step = 'completion.write';
-					const completionWritten = completionAccess.write(completion);
+					const completionWritten = completionAccess.write(completion, {
+						at: 0,
+					});
 					if (completionWritten !== completion.byteLength)
 						throw new Error(
 							'Browser artifact OPFS completion write was partial',
 						);
-					step = 'bin.flush';
-					binaryAccess.flush();
 					step = 'completion.flush';
 					completionAccess.flush();
 					step = 'close';

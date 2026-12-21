@@ -11,9 +11,13 @@ import {
 import {
 	browserArtifactResponseActiveBytes,
 	browserArtifactTransferActiveBytes,
+	browserArtifactWriteBatchSize,
 } from '../domain/browserArtifactResourceCapacity.ts';
 import type { ContentAddressedArtifactReference } from '../domain/contentAddressedArtifact.ts';
-import { contentAddressedArtifactExistingBytes } from '../domain/contentAddressedArtifactRange.ts';
+import {
+	contentAddressedArtifactChunkRanges,
+	contentAddressedArtifactExistingBytes,
+} from '../domain/contentAddressedArtifactRange.ts';
 import {
 	type ContentArtifactLoadProgress,
 	contentArtifactLoadProgress,
@@ -30,7 +34,7 @@ import type {
 	BrowserArtifactLoaderResult,
 } from './assetLoaderContract.ts';
 
-import type { AssetLoaderPorts } from './assetLoaderPorts.ts';
+import type { ArtifactChunk, AssetLoaderPorts } from './assetLoaderPorts.ts';
 import { browserArtifactHttpError } from './browserArtifactHttpError.ts';
 
 export function isBrowserArtifactMetadataCacheable<Metadata>(
@@ -175,7 +179,6 @@ export function createUnifiedAssetLoader(ports: AssetLoaderPorts) {
 			}
 		}
 		if (inspection.kind === 'partial' && inspection.reference.url === null) {
-			invalidAliasRemoval = deleteBrowserArtifactAlias(contract.alias);
 			inspection = { kind: 'miss' };
 		}
 		if (inspection.kind !== 'miss') {
@@ -367,7 +370,13 @@ export function createUnifiedAssetLoader(ports: AssetLoaderPorts) {
 						partial.missingIndexes,
 						contract,
 					);
-				else await storeInitialBinary(reference, initialBinary, contract);
+				else
+					await storeInitialBinary(
+						reference,
+						initialBinary,
+						partial.missingIndexes,
+						contract,
+					);
 			}
 			cachedBinary =
 				contract.materialization === 'cache'
@@ -472,37 +481,41 @@ export function createUnifiedAssetLoader(ports: AssetLoaderPorts) {
 	async function storeInitialBinary<Metadata, Result>(
 		reference: BrowserArtifactReference,
 		binary: Uint8Array,
+		missing: readonly number[],
 		contract: BrowserArtifactLoaderContract<Metadata, Result>,
 	): Promise<void> {
-		contract.reportProgress?.(
-			contentArtifactLoadProgress({
-				stage: 'transfer',
-				stageCompleted: false,
-				networkReceivedBytes: binary.byteLength,
-				transferredBytes: 0,
-				totalBytes: reference.size,
-			}),
+		const batchSize = browserArtifactWriteBatchSize(ports.capacity());
+		const ranges = contentAddressedArtifactChunkRanges(reference, missing);
+		let saved = ranges.reduce(
+			(total, range) => total - (range.endExclusive - range.start),
+			reference.size,
 		);
-		const chunks = Array.from(
-			{ length: Math.ceil(binary.byteLength / (4 * 1024 * 1024)) },
-			(_, index) => ({
-				index,
-				bytes: binary.slice(
-					index * 4 * 1024 * 1024,
-					Math.min(binary.byteLength, (index + 1) * 4 * 1024 * 1024),
-				),
-			}),
-		);
-		await writeBrowserArtifactChunks(reference, chunks);
-		contract.reportProgress?.(
-			contentArtifactLoadProgress({
-				stage: 'transfer',
-				stageCompleted: true,
-				networkReceivedBytes: binary.byteLength,
-				transferredBytes: binary.byteLength,
-				totalBytes: reference.size,
-			}),
-		);
+		function progress() {
+			contract.reportProgress?.(
+				contentArtifactLoadProgress({
+					stage: 'transfer',
+					stageCompleted: saved === reference.size,
+					networkReceivedBytes: binary.byteLength,
+					transferredBytes: saved,
+					totalBytes: reference.size,
+				}),
+			);
+		}
+		progress();
+		for (let start = 0; start < missing.length; start += batchSize) {
+			contract.signal.throwIfAborted();
+			const chunks: ArtifactChunk[] = [];
+			for (const { index, start: offset, endExclusive } of ranges.slice(
+				start,
+				start + batchSize,
+			)) {
+				const bytes = binary.subarray(offset, endExclusive);
+				chunks.push({ index, bytes });
+				saved += bytes.byteLength;
+			}
+			await writeBrowserArtifactChunks(reference, chunks);
+			progress();
+		}
 	}
 
 	function verifiedInitialBinary(

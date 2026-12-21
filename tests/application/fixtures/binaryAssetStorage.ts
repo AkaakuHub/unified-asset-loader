@@ -1,6 +1,8 @@
 import type { AssetLoaderPorts } from '../../../src/application/assetLoaderPorts.ts';
+import { browserArtifactChunkCount } from '../../../src/domain/browserArtifactCache.ts';
 import type { BrowserArtifactReference } from '../../../src/domain/browserArtifactReference.ts';
 import { browserArtifactResourceCapacity } from '../../../src/domain/browserArtifactResourceCapacity.ts';
+import { contentAddressedArtifactChunkSize } from '../../../src/domain/contentAddressedArtifact.ts';
 
 export function createStorage(): AssetLoaderPorts {
 	const entries = new Map<
@@ -15,7 +17,14 @@ export function createStorage(): AssetLoaderPorts {
 				if (entry === undefined) return { kind: 'miss' };
 				const binary = files.get(entry.reference);
 				return binary === undefined
-					? { kind: 'partial', ...entry, missingIndexes: [0] }
+					? {
+							kind: 'partial',
+							...entry,
+							missingIndexes: Array.from(
+								{ length: browserArtifactChunkCount(entry.reference.size) },
+								(_, i) => i,
+							),
+						}
 					: { kind: 'complete', ...entry, binary };
 			},
 			initialize: async (alias, metadata, reference) => {
@@ -26,9 +35,12 @@ export function createStorage(): AssetLoaderPorts {
 				entries.delete(alias);
 			},
 			writeChunks: async (reference, chunks) => {
-				const binary = new Uint8Array(reference.size);
+				const binary = files.get(reference) ?? new Uint8Array(reference.size);
 				for (const chunk of chunks)
-					binary.set(chunk.bytes, chunk.index * 4 * 1024 * 1024);
+					binary.set(
+						chunk.bytes,
+						chunk.index * contentAddressedArtifactChunkSize,
+					);
 				files.set(reference, binary);
 			},
 			initializeMetadata: async () => {

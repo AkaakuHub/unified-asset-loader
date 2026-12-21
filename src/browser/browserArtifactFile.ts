@@ -38,8 +38,8 @@ type Response =
 	| Readonly<{ id: number; ok: false; name: string; message: string }>;
 
 type PendingRequest = Readonly<{
-	request: Request;
-	transfer: readonly Transferable[];
+	id: number;
+
 	resolve(value: WorkerResult): void;
 	reject(cause: Error): void;
 }>;
@@ -62,7 +62,6 @@ export async function inspectBrowserArtifactFile(
 					artifact: artifactFileIdentity(artifact),
 				},
 				browserArtifactFileOperationWeight({ kind: 'inspect' }),
-				[],
 			),
 	);
 	if (!isInspection(result))
@@ -84,8 +83,10 @@ export async function readBrowserArtifactFile(
 					operation: 'read',
 					artifact: artifactFileIdentity(artifact),
 				},
-				browserArtifactFileOperationWeight({ kind: 'read' }),
-				[],
+				browserArtifactFileOperationWeight({
+					kind: 'read',
+					byteLength: artifact.size,
+				}),
 			),
 	);
 	if (isBinary(result))
@@ -99,58 +100,58 @@ export async function writeBrowserArtifactFileChunks(
 	artifact: BrowserArtifactReference,
 	chunks: readonly ArtifactChunk[],
 ): Promise<void> {
-	const transferred = chunks.map(({ index, bytes }) => ({
-		index,
-		bytes: transferableBuffer(bytes),
-	}));
-	const buffers = transferred.map(({ bytes }) => bytes);
-	const result = await request(
-		{
-			id: nextRequestId(),
-			operation: 'write',
-			artifact: artifactFileIdentity(artifact),
-			chunks: transferred,
-		},
-		browserArtifactFileOperationWeight({
-			kind: 'write',
-			byteLength: chunks.reduce((sum, { bytes }) => sum + bytes.byteLength, 0),
-		}),
-		buffers,
-	);
+	const weight = browserArtifactFileOperationWeight({
+		kind: 'write',
+		byteLength: chunks.reduce((sum, { bytes }) => sum + bytes.byteLength, 0),
+	});
+	const result = await artifactFileScheduler().schedule(weight, () => {
+		const transferred = chunks.map(({ index, bytes }) => ({
+			index,
+			bytes: Uint8Array.from(bytes).buffer,
+		}));
+		return dispatch(
+			{
+				id: nextRequestId(),
+				operation: 'write',
+				artifact: artifactFileIdentity(artifact),
+				chunks: transferred,
+			},
+			transferred.map((chunk) => chunk.bytes),
+		);
+	});
 	if (result !== null)
 		throw new Error('Browser artifact OPFS write response is invalid');
 }
 
-function request(
-	operation: Request,
-	weight: number,
-	transfer: readonly Transferable[],
-): Promise<WorkerResult> {
-	return artifactFileScheduler().schedule(
-		weight,
-		async () =>
-			await new Promise<WorkerResult>((resolve, reject) => {
-				const pending: PendingRequest = {
-					request: operation,
-					transfer,
-					resolve,
-					reject,
-				};
-				const worker = takeWorker();
-				activeRequests.set(worker, pending);
-				try {
-					worker.postMessage(operation, { transfer: [...transfer] });
-				} catch (cause) {
-					removeFailedWorker(
-						worker,
-						new BrowserWorkerFailure(
-							'Browser artifact file Worker request failed',
-							{ cause },
-						),
-					);
-				}
-			}),
+function request(operation: Request, weight: number): Promise<WorkerResult> {
+	return artifactFileScheduler().schedule(weight, () =>
+		dispatch(operation, []),
 	);
+}
+function dispatch(
+	operation: Request,
+	transfer: Transferable[],
+): Promise<WorkerResult> {
+	return new Promise<WorkerResult>((resolve, reject) => {
+		const pending: PendingRequest = {
+			id: operation.id,
+			resolve,
+			reject,
+		};
+		const worker = takeWorker();
+		activeRequests.set(worker, pending);
+		try {
+			worker.postMessage(operation, { transfer });
+		} catch (cause) {
+			removeFailedWorker(
+				worker,
+				new BrowserWorkerFailure(
+					'Browser artifact file Worker request failed',
+					{ cause },
+				),
+			);
+		}
+	});
 }
 
 function takeWorker(): Worker {
@@ -180,7 +181,7 @@ function createWorker(): Worker {
 	);
 	worker.addEventListener('message', (event: MessageEvent<Response>) => {
 		const pending = activeRequests.get(worker);
-		if (pending === undefined || pending.request.id !== event.data.id) return;
+		if (pending === undefined || pending.id !== event.data.id) return;
 		activeRequests.delete(worker);
 		if (event.data.ok) pending.resolve(event.data.result);
 		else
@@ -219,14 +220,6 @@ function nextRequestId(): number {
 
 function artifactFileIdentity(reference: BrowserArtifactReference): Artifact {
 	return { artifactKey: browserArtifactKey(reference), size: reference.size };
-}
-
-function transferableBuffer(bytes: Uint8Array): ArrayBuffer {
-	return bytes.byteOffset === 0 &&
-		bytes.byteLength === bytes.buffer.byteLength &&
-		bytes.buffer instanceof ArrayBuffer
-		? bytes.buffer
-		: Uint8Array.from(bytes).buffer;
 }
 
 function isInspection(value: WorkerResult): value is Inspection {
