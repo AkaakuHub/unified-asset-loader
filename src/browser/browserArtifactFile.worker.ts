@@ -167,70 +167,115 @@ async function write(
 		)
 			throw new Error('Browser artifact OPFS chunk identity differs');
 	}
-	const directory = await openDirectory();
+
 	const binaryName = browserArtifactBinaryFileName(artifact.artifactKey);
 	const completionName = browserArtifactCompletionFileName(
 		artifact.artifactKey,
 	);
-	await trackBrowserOpfsUsage(
-		browserArtifactOpfsDirectoryName,
-		directory,
-		artifact.artifactKey,
-		[`/${binaryName}`, `/${completionName}`],
-		async () => {
-			const binaryHandle = await directory.getFileHandle(binaryName, {
-				create: true,
-			});
-			const completionHandle = await directory.getFileHandle(completionName, {
-				create: true,
-			});
-			const binaryAccess = await createSyncAccessHandle(binaryHandle, 'asset');
-			let completionAccess: BrowserArtifactSyncAccessHandle | undefined;
-			try {
-				completionAccess = await createSyncAccessHandle(
-					completionHandle,
-					'completion record',
+	let step = 'openDirectory';
+	try {
+		const directory = await openDirectory();
+		step = 'usage.begin';
+		await trackBrowserOpfsUsage(
+			browserArtifactOpfsDirectoryName,
+			directory,
+			artifact.artifactKey,
+			[`/${binaryName}`, `/${completionName}`],
+			async () => {
+				step = 'bin.getFileHandle';
+				const binaryHandle = await directory.getFileHandle(binaryName, {
+					create: true,
+				});
+				step = 'completion.getFileHandle';
+				const completionHandle = await directory.getFileHandle(completionName, {
+					create: true,
+				});
+				step = 'bin.createSyncAccessHandle';
+				const binaryAccess = await createSyncAccessHandle(
+					binaryHandle,
+					'asset',
 				);
-				const completion = createBrowserArtifactFileCompletion(chunkCount);
-				if (
-					completionAccess.getSize() === completion.byteLength &&
-					binaryAccess.getSize() <= artifact.size
-				) {
-					const readBytes = completionAccess.read(completion);
-					if (readBytes !== completion.byteLength)
-						throw new Error(
-							'Browser artifact OPFS completion read was partial',
-						);
-				} else {
-					binaryAccess.truncate(0);
-					completionAccess.truncate(0);
-				}
-				for (const chunk of chunks) {
-					const bytes = new Uint8Array(chunk.bytes);
-					const written = binaryAccess.write(bytes, {
-						at: chunk.index * contentAddressedArtifactChunkSize,
-					});
-					if (written !== bytes.byteLength)
-						throw new Error('Browser artifact OPFS chunk write was partial');
-				}
-				markBrowserArtifactFileChunksComplete(chunkCount, completion, indexes);
-				if (parseBrowserArtifactFileCompletion(chunkCount, completion).complete)
-					binaryAccess.truncate(artifact.size);
-				completionAccess.truncate(0);
-				const completionWritten = completionAccess.write(completion);
-				if (completionWritten !== completion.byteLength)
-					throw new Error('Browser artifact OPFS completion write was partial');
-				binaryAccess.flush();
-				completionAccess.flush();
-			} finally {
+				let completionAccess: BrowserArtifactSyncAccessHandle | undefined;
 				try {
-					completionAccess?.close();
+					step = 'completion.createSyncAccessHandle';
+					completionAccess = await createSyncAccessHandle(
+						completionHandle,
+						'completion record',
+					);
+					step = 'completion.getSize';
+					const completion = createBrowserArtifactFileCompletion(chunkCount);
+					const completionSize = completionAccess.getSize();
+					step = 'bin.getSize';
+					if (
+						completionSize === completion.byteLength &&
+						binaryAccess.getSize() <= artifact.size
+					) {
+						step = 'completion.read';
+						const readBytes = completionAccess.read(completion);
+						if (readBytes !== completion.byteLength)
+							throw new Error(
+								'Browser artifact OPFS completion read was partial',
+							);
+					} else {
+						step = 'bin.truncate';
+						binaryAccess.truncate(0);
+						step = 'completion.truncate';
+						completionAccess.truncate(0);
+					}
+					for (const chunk of chunks) {
+						const bytes = new Uint8Array(chunk.bytes);
+						step = `bin.write[${chunk.index},${bytes.byteLength}B]`;
+						const written = binaryAccess.write(bytes, {
+							at: chunk.index * contentAddressedArtifactChunkSize,
+						});
+						if (written !== bytes.byteLength)
+							throw new Error('Browser artifact OPFS chunk write was partial');
+					}
+					markBrowserArtifactFileChunksComplete(
+						chunkCount,
+						completion,
+						indexes,
+					);
+					if (
+						parseBrowserArtifactFileCompletion(chunkCount, completion).complete
+					) {
+						step = 'bin.truncate';
+						binaryAccess.truncate(artifact.size);
+					}
+					step = 'completion.truncate';
+					completionAccess.truncate(0);
+					step = 'completion.write';
+					const completionWritten = completionAccess.write(completion);
+					if (completionWritten !== completion.byteLength)
+						throw new Error(
+							'Browser artifact OPFS completion write was partial',
+						);
+					step = 'bin.flush';
+					binaryAccess.flush();
+					step = 'completion.flush';
+					completionAccess.flush();
+					step = 'close';
 				} finally {
-					binaryAccess.close();
+					try {
+						completionAccess?.close();
+					} finally {
+						binaryAccess.close();
+					}
 				}
-			}
-		},
-	);
+				step = 'usage.commit';
+			},
+		);
+	} catch (cause) {
+		const name =
+			cause instanceof Error || cause instanceof DOMException
+				? cause.name
+				: 'Error';
+		const detail = `step=${step} exception=${name} binName=${binaryName.length}B completionName=${completionName.length}B size=${artifact.size}B chunks=${chunks.length}`;
+		throw Object.assign(
+			new Error(`${detail} ${unknownErrorMessage(cause)}`, { cause }),
+			{ name },
+		);
+	}
 }
 
 async function createSyncAccessHandle(
