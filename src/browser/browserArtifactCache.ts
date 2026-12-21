@@ -65,7 +65,11 @@ export async function inspectBrowserArtifactCache(
 			return { kind: 'metadata', metadata: entry.alias.metadata };
 		artifactKey = entry.alias.artifactKey;
 		protectArtifact(artifactKey);
-		if (entry.artifact === null || entry.artifact.artifactKey !== artifactKey) {
+		if (entry.artifact === null) {
+			artifactBinaryReferences.delete(artifactKey);
+			return { kind: 'miss' };
+		}
+		if (entry.artifact.artifactKey !== artifactKey) {
 			await invalidateBrowserArtifact(artifactKey);
 			return { kind: 'miss' };
 		}

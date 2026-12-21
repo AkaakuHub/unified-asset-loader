@@ -199,9 +199,11 @@ async function write(
 					const completion = createBrowserArtifactFileCompletion(chunkCount);
 					const completionSize = completionAccess.getSize();
 					step = 'bin.getSize';
+					const binarySize = binaryAccess.getSize();
 					if (
 						completionSize === completion.byteLength &&
-						binaryAccess.getSize() <= artifact.size
+						binarySize > 0 &&
+						binarySize <= artifact.size
 					) {
 						step = 'completion.read';
 						const readBytes = completionAccess.read(completion);
