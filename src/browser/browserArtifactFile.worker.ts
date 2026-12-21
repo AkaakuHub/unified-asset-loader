@@ -3,6 +3,7 @@ import {
 	browserArtifactChunkCount,
 	browserArtifactChunkLength,
 } from '../domain/browserArtifactCache.ts';
+import { browserArtifactStorageNames } from '../domain/browserArtifactCacheStorageKey.ts';
 import {
 	createBrowserArtifactFileCompletion,
 	markBrowserArtifactFileChunksComplete,
@@ -10,11 +11,7 @@ import {
 } from '../domain/browserArtifactFileCompletion.ts';
 import { contentAddressedArtifactChunkSize } from '../domain/contentAddressedArtifact.ts';
 import { unknownErrorMessage } from '../domain/unknownErrorMessage.ts';
-import {
-	browserArtifactBinaryFileName,
-	browserArtifactCompletionFileName,
-	browserArtifactOpfsDirectoryName,
-} from './browserArtifactOpfs.ts';
+import { browserArtifactOpfsDirectoryName } from './browserArtifactOpfs.ts';
 import { trackBrowserOpfsUsage } from './browserOpfsUsage.ts';
 
 assertBrowserWorkerCrossOriginIsolated('Browser artifact file Worker');
@@ -103,15 +100,10 @@ async function inspectFile(artifact: Artifact): Promise<
 > {
 	const chunkCount = browserArtifactChunkCount(artifact.size);
 	const directory = await openDirectory();
+	const names = await browserArtifactStorageNames(artifact.artifactKey);
 	const [binaryHandle, completionHandle] = await Promise.all([
-		findFile(
-			directory,
-			await browserArtifactBinaryFileName(artifact.artifactKey),
-		),
-		findFile(
-			directory,
-			await browserArtifactCompletionFileName(artifact.artifactKey),
-		),
+		findFile(directory, names.binary),
+		findFile(directory, names.completion),
 	]);
 	if (binaryHandle === null || completionHandle === null)
 		return { inspection: missingAll(chunkCount), binaryHandle: null };
@@ -171,10 +163,8 @@ async function write(
 			throw new Error('Browser artifact OPFS chunk identity differs');
 	}
 
-	const binaryName = await browserArtifactBinaryFileName(artifact.artifactKey);
-	const completionName = await browserArtifactCompletionFileName(
-		artifact.artifactKey,
-	);
+	const { binary: binaryName, completion: completionName } =
+		await browserArtifactStorageNames(artifact.artifactKey);
 	let step = 'openDirectory';
 	try {
 		const directory = await openDirectory();

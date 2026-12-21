@@ -13,7 +13,8 @@ import {
 } from '../domain/browserArtifactCacheRecord.ts';
 import {
 	browserArtifactAliasStorageKey,
-	maximumOpfsFileNameBytes,
+	browserArtifactStorageNames,
+	maximumMetadataFileNameBytes,
 } from '../domain/browserArtifactCacheStorageKey.ts';
 import { unknownErrorMessage } from '../domain/unknownErrorMessage.ts';
 import type {
@@ -24,8 +25,6 @@ import type {
 } from './browserArtifactMetadataProtocol.ts';
 import {
 	browserArtifactAliasDirectoryName,
-	browserArtifactBinaryFileName,
-	browserArtifactCompletionFileName,
 	browserArtifactManifestDirectoryName,
 	browserArtifactMetadataDirectoryName,
 	browserArtifactOpfsDirectoryName,
@@ -306,9 +305,8 @@ async function removeArtifact(
 			.filter((alias) => alias.artifactKey === artifactKey)
 			.map(({ alias }) => removeAlias(directories, alias)),
 	);
-	const manifest = await browserArtifactAliasStorageKey(artifactKey);
-	const binary = await browserArtifactBinaryFileName(artifactKey);
-	const completion = await browserArtifactCompletionFileName(artifactKey);
+	const { manifest, binary, completion } =
+		await browserArtifactStorageNames(artifactKey);
 	await trackBrowserOpfsUsage(
 		browserArtifactOpfsDirectoryName,
 		directories.root,
@@ -399,7 +397,7 @@ async function readAlias(
 		directories.aliases,
 		await browserArtifactAliasStorageKey(alias),
 	);
-	return file === null ? null : await readAliasFile(file.name, file);
+	return file === null ? null : await readAliasFile(file.name, file, alias);
 }
 
 async function readArtifact(
@@ -410,7 +408,9 @@ async function readArtifact(
 		directories.artifacts,
 		await browserArtifactAliasStorageKey(artifactKey),
 	);
-	return file === null ? null : await readArtifactFile(file.name, file);
+	return file === null
+		? null
+		: await readArtifactFile(file.name, file, artifactKey);
 }
 
 async function readAllAliases(
@@ -428,13 +428,16 @@ async function readAllAliases(
 async function readAliasFile(
 	name: string,
 	handle: FileSystemFileHandle,
+	expectedKey?: string,
 ): Promise<BrowserArtifactCachedAlias | null> {
 	const file = await handle.getFile();
 	if (file.size === 0) return null;
 	const alias = parseBrowserArtifactCachedAlias(JSON.parse(await file.text()));
 	if (
 		alias === null ||
-		name !== (await browserArtifactAliasStorageKey(alias.alias))
+		(expectedKey === undefined
+			? name !== (await browserArtifactAliasStorageKey(alias.alias))
+			: expectedKey !== alias.alias)
 	)
 		throw new Error('Browser artifact OPFS alias record is invalid');
 	return alias;
@@ -465,7 +468,7 @@ async function readDirectoryJsonFiles<Result>(
 	for await (const [name, handle] of directory.entries()) {
 		if (handle.kind !== 'file' || !name.endsWith('.json'))
 			throw new Error(invalidEntryMessage);
-		if (name.length > maximumOpfsFileNameBytes) continue;
+		if (name.length > maximumMetadataFileNameBytes) continue;
 		files.push([name, handle]);
 	}
 	const entries = await mapWithConcurrency(
@@ -479,6 +482,7 @@ async function readDirectoryJsonFiles<Result>(
 async function readArtifactFile(
 	name: string,
 	handle: FileSystemFileHandle,
+	expectedKey?: string,
 ): Promise<BrowserArtifactCachedArtifact | null> {
 	const file = await handle.getFile();
 	if (file.size === 0) return null;
@@ -487,7 +491,9 @@ async function readArtifactFile(
 	);
 	if (
 		artifact === null ||
-		name !== (await browserArtifactAliasStorageKey(artifact.artifactKey))
+		(expectedKey === undefined
+			? name !== (await browserArtifactAliasStorageKey(artifact.artifactKey))
+			: expectedKey !== artifact.artifactKey)
 	)
 		throw new Error('Browser artifact OPFS manifest is invalid');
 	return artifact;

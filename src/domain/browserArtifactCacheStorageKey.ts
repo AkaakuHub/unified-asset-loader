@@ -1,24 +1,41 @@
 // WebKitのOPFSでは拡張子を含むファイル名を255バイト以内に収める。
-export const maximumOpfsFileNameBytes = 255;
+const maximumOpfsFileNameBytes = 255;
+const suffix = {
+	binary: '.bin',
+	completion: '.completion',
+	manifest: '.json',
+} as const;
+const encoder = new TextEncoder();
+const longestSuffix = Math.max(
+	...Object.values(suffix).map((value) => encoder.encode(value).length),
+);
+const stemLimit = maximumOpfsFileNameBytes - longestSuffix;
+export const maximumMetadataFileNameBytes = stemLimit + suffix.manifest.length;
 
-export async function browserArtifactStorageName(
-	key: string,
-	suffix: '.bin' | '.completion' | '.json',
-): Promise<string> {
+async function storageStem(key: string) {
 	if (!key.length) throw new Error('Browser artifact storage key is empty');
-	const encoded = encodeURIComponent(key);
-	if (encoded.length + suffix.length <= maximumOpfsFileNameBytes)
-		return encoded + suffix;
-	const digest = await crypto.subtle.digest(
-		'SHA-384',
-		new TextEncoder().encode(key),
-	);
+	if (key.length <= stemLimit) {
+		const encoded = encodeURIComponent(key);
+		if (encoded.length <= stemLimit) return encoded;
+	}
+	const digest = await crypto.subtle.digest('SHA-384', encoder.encode(key));
 	const compact = Array.from(new Uint8Array(digest), (byte) =>
 		byte.toString(16).padStart(2, '0'),
 	).join('');
-	return `$${compact}${suffix}`;
+	if (compact.length + 1 > stemLimit)
+		throw new Error('OPFS file suffix exceeds the name budget');
+	return `$${compact}`;
 }
 
-export function browserArtifactAliasStorageKey(alias: string) {
-	return browserArtifactStorageName(alias, '.json');
+export async function browserArtifactStorageNames(key: string) {
+	const stem = await storageStem(key);
+	return {
+		binary: stem + suffix.binary,
+		completion: stem + suffix.completion,
+		manifest: stem + suffix.manifest,
+	};
+}
+
+export async function browserArtifactAliasStorageKey(alias: string) {
+	return (await storageStem(alias)) + suffix.manifest;
 }
