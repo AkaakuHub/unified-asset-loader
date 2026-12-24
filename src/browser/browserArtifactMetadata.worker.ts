@@ -504,14 +504,15 @@ async function persistAlias(
 	alias: BrowserArtifactCachedAlias,
 ): Promise<void> {
 	const name = await browserArtifactAliasStorageKey(alias.alias);
+	const path = `/${browserArtifactMetadataDirectoryName}/${browserArtifactAliasDirectoryName}/${name}`;
 	await trackBrowserOpfsUsage(
 		browserArtifactOpfsDirectoryName,
 		directories.root,
 		`alias:${name}`,
-		[
-			`/${browserArtifactMetadataDirectoryName}/${browserArtifactAliasDirectoryName}/${name}`,
-		],
-		() => writeJson(directories.aliases, name, alias),
+		[path],
+		async (reportSize) => {
+			reportSize(path, await writeJson(directories.aliases, name, alias));
+		},
 	);
 }
 
@@ -520,14 +521,15 @@ async function persistArtifact(
 	artifact: BrowserArtifactCachedArtifact,
 ): Promise<void> {
 	const name = await browserArtifactAliasStorageKey(artifact.artifactKey);
+	const path = `/${browserArtifactMetadataDirectoryName}/${browserArtifactManifestDirectoryName}/${name}`;
 	await trackBrowserOpfsUsage(
 		browserArtifactOpfsDirectoryName,
 		directories.root,
 		artifact.artifactKey,
-		[
-			`/${browserArtifactMetadataDirectoryName}/${browserArtifactManifestDirectoryName}/${name}`,
-		],
-		() => writeJson(directories.artifacts, name, artifact),
+		[path],
+		async (reportSize) => {
+			reportSize(path, await writeJson(directories.artifacts, name, artifact));
+		},
 	);
 }
 
@@ -535,7 +537,7 @@ async function writeJson(
 	directory: FileSystemDirectoryHandle,
 	name: string,
 	value: unknown,
-): Promise<void> {
+): Promise<number> {
 	const serialized = JSON.stringify(value);
 	if (serialized === undefined)
 		throw new Error('Browser artifact OPFS metadata is not serializable');
@@ -547,7 +549,7 @@ async function writeJson(
 		if (written !== bytes.byteLength)
 			throw new Error('Browser artifact OPFS metadata write was partial');
 		access.truncate(written);
-		access.flush();
+		return written;
 	} finally {
 		access.close();
 	}
