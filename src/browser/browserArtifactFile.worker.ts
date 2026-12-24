@@ -172,7 +172,7 @@ async function write(
 			directory,
 			artifact.artifactKey,
 			[`/${binaryName}`, `/${completionName}`],
-			async () => {
+			async (reportSize) => {
 				step = 'bin.getFileHandle';
 				const binaryHandle = await directory.getFileHandle(binaryName, {
 					create: true,
@@ -244,8 +244,6 @@ async function write(
 						completion,
 						indexes,
 					);
-					step = 'bin.flush';
-					binaryAccess.flush();
 					step = 'completion.write';
 					const completionWritten = completionAccess.write(completion, {
 						at: 0,
@@ -254,8 +252,8 @@ async function write(
 						throw new Error(
 							'Browser artifact OPFS completion write was partial',
 						);
-					step = 'completion.flush';
-					completionAccess.flush();
+					reportSize(`/${binaryName}`, binaryAccess.getSize());
+					reportSize(`/${completionName}`, completionAccess.getSize());
 					step = 'close';
 				} finally {
 					try {

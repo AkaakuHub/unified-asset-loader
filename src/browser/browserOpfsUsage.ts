@@ -1,4 +1,5 @@
 const databases = new Map<string, Promise<IDBDatabase>>();
+const initializedDirectories = new Map<string, boolean>();
 const totalKey = 'total';
 
 function openDatabase(directory: string): Promise<IDBDatabase> {
@@ -68,6 +69,7 @@ export async function readBrowserOpfsUsage(directory: string): Promise<number> {
 		store.put(total, totalKey);
 		update.objectStore('pending').clear();
 		await done;
+		initializedDirectories.set(directory, true);
 		return total;
 	});
 }
@@ -77,26 +79,34 @@ export async function trackBrowserOpfsUsage<T>(
 	root: FileSystemDirectoryHandle,
 	scope: string,
 	paths: readonly string[],
-	mutate: () => Promise<T>,
+	mutate: (reportSize: (path: string, size: number) => void) => Promise<T>,
 ): Promise<T> {
 	const lock = usageLock(directory);
 	return navigator.locks.request(lock, { mode: 'shared' }, () =>
 		navigator.locks.request(`${lock}:${scope}`, async () => {
 			const db = await openDatabase(directory);
-			const current = await read<number | undefined>(
-				db.transaction('sizes').objectStore('sizes').get(totalKey),
-			);
-			if (current === undefined) return await mutate();
-			const transaction = db.transaction('pending', 'readwrite');
-			const done = committed(transaction);
-			const [key] = await Promise.all([
-				read(transaction.objectStore('pending').add(paths)),
-				done,
-			]);
+			let initialized = initializedDirectories.get(directory);
+			if (initialized === undefined) {
+				const current = await read<number | undefined>(
+					db.transaction('sizes').objectStore('sizes').get(totalKey),
+				);
+				initialized = current !== undefined;
+				initializedDirectories.set(directory, initialized);
+			}
+			const reported = new Map<string, number>();
+			const reportSize = (path: string, size: number) => {
+				reported.set(path, size);
+			};
+			if (!initialized) return await mutate(reportSize);
 			try {
-				return await mutate();
+				return await mutate(reportSize);
 			} finally {
-				await recordSizes(db, await readFileSizes(root, paths), [key]);
+				const missing = paths.filter((path) => !reported.has(path));
+				if (missing.length > 0) {
+					const fallback = await readFileSizes(root, missing);
+					for (const [path, size] of fallback) reported.set(path, size);
+				}
+				await recordSizes(db, reported, []);
 			}
 		}),
 	);
