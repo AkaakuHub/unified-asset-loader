@@ -20,16 +20,54 @@ type PendingRequest = Readonly<{
 	reject(cause: Error): void;
 }>;
 
+type BrowserArtifactMetadataEntry = Readonly<{
+	alias: BrowserArtifactCachedAlias;
+	artifact: BrowserArtifactCachedArtifact | null;
+}>;
+
 let worker: Worker | null = null;
 let nextId = 0;
 const pendingRequests = new Map<number, PendingRequest>();
+const metadataCacheLimit = 2048;
+const metadataCache = new Map<string, BrowserArtifactMetadataEntry | null>();
+let metadataCacheGeneration = 0;
+
+function cacheMetadataEntry(
+	alias: string,
+	entry: BrowserArtifactMetadataEntry | null,
+): void {
+	if (metadataCache.has(alias)) metadataCache.delete(alias);
+	else if (metadataCache.size >= metadataCacheLimit) {
+		const oldest = metadataCache.keys().next().value;
+		if (oldest !== undefined) metadataCache.delete(oldest);
+	}
+	metadataCache.set(alias, entry);
+}
+
+function invalidateMetadataAliases(aliases: readonly string[]): void {
+	metadataCacheGeneration += 1;
+	for (const alias of aliases) metadataCache.delete(alias);
+}
+
+function invalidateMetadataPrefixes(prefixes: readonly string[]): void {
+	metadataCacheGeneration += 1;
+	if (!prefixes.length) return;
+	for (const alias of metadataCache.keys()) {
+		if (prefixes.some((prefix) => alias.startsWith(prefix)))
+			metadataCache.delete(alias);
+	}
+}
+
+function clearMetadataCache(): void {
+	metadataCacheGeneration += 1;
+	metadataCache.clear();
+}
 
 export async function readBrowserArtifactMetadata(
 	alias: string,
-): Promise<Readonly<{
-	alias: BrowserArtifactCachedAlias;
-	artifact: BrowserArtifactCachedArtifact | null;
-}> | null> {
+): Promise<BrowserArtifactMetadataEntry | null> {
+	if (metadataCache.has(alias)) return metadataCache.get(alias) ?? null;
+	const generation = metadataCacheGeneration;
 	const result = await retryBrowserWorkerRead(
 		async () =>
 			await request({
@@ -38,8 +76,9 @@ export async function readBrowserArtifactMetadata(
 				alias,
 			}),
 	);
-	if (result === null) return null;
-	return parseMetadataEntry(result);
+	const entry = result === null ? null : parseMetadataEntry(result);
+	if (generation === metadataCacheGeneration) cacheMetadataEntry(alias, entry);
+	return entry;
 }
 
 export async function readBrowserArtifactMetadataByPrefix(
@@ -62,13 +101,18 @@ export async function writeBrowserArtifactMetadata(input: {
 	alias: string;
 	metadata: unknown;
 }): Promise<void> {
-	const result = await request({
-		id: nextRequestId(),
-		operation: 'put-metadata',
-		...input,
-	});
-	if (result !== null)
-		throw new Error('Browser artifact OPFS metadata response is invalid');
+	invalidateMetadataAliases([input.alias]);
+	try {
+		const result = await request({
+			id: nextRequestId(),
+			operation: 'put-metadata',
+			...input,
+		});
+		if (result !== null)
+			throw new Error('Browser artifact OPFS metadata response is invalid');
+	} finally {
+		invalidateMetadataAliases([input.alias]);
+	}
 }
 
 export async function writeBrowserArtifactManifest(input: {
@@ -76,51 +120,71 @@ export async function writeBrowserArtifactManifest(input: {
 	metadata: unknown;
 	artifact: BrowserArtifactCachedArtifact;
 }): Promise<void> {
-	const result = await request({
-		id: nextRequestId(),
-		operation: 'put-artifact',
-		...input,
-	});
-	if (result !== null)
-		throw new Error('Browser artifact OPFS manifest response is invalid');
+	invalidateMetadataAliases([input.alias]);
+	try {
+		const result = await request({
+			id: nextRequestId(),
+			operation: 'put-artifact',
+			...input,
+		});
+		if (result !== null)
+			throw new Error('Browser artifact OPFS manifest response is invalid');
+	} finally {
+		invalidateMetadataAliases([input.alias]);
+	}
 }
 
 export async function deleteBrowserArtifactMetadataAliases(input: {
 	aliases: readonly string[];
 	protectedArtifactKeys: readonly string[];
 }): Promise<readonly string[]> {
-	return removedArtifactKeys(
-		await request({
-			id: nextRequestId(),
-			operation: 'delete-aliases',
-			...input,
-		}),
-	);
+	invalidateMetadataAliases(input.aliases);
+	try {
+		return removedArtifactKeys(
+			await request({
+				id: nextRequestId(),
+				operation: 'delete-aliases',
+				...input,
+			}),
+		);
+	} finally {
+		invalidateMetadataAliases(input.aliases);
+	}
 }
 
 export async function deleteBrowserArtifactMetadataPrefixes(input: {
 	prefixes: readonly string[];
 	protectedArtifactKeys: readonly string[];
 }): Promise<readonly string[]> {
-	return removedArtifactKeys(
-		await request({
-			id: nextRequestId(),
-			operation: 'delete-prefixes',
-			...input,
-		}),
-	);
+	invalidateMetadataPrefixes(input.prefixes);
+	try {
+		return removedArtifactKeys(
+			await request({
+				id: nextRequestId(),
+				operation: 'delete-prefixes',
+				...input,
+			}),
+		);
+	} finally {
+		invalidateMetadataPrefixes(input.prefixes);
+	}
 }
 
 export async function invalidateBrowserArtifactMetadata(
 	artifactKey: string,
 ): Promise<readonly string[]> {
-	return removedArtifactKeys(
-		await request({
-			id: nextRequestId(),
-			operation: 'invalidate',
-			artifactKey,
-		}),
-	);
+	clearMetadataCache();
+	try {
+		return removedArtifactKeys(
+			await request({
+				id: nextRequestId(),
+				operation: 'invalidate',
+				artifactKey,
+			}),
+		);
+	} finally {
+		clearMetadataCache();
+	}
 }
 
 export async function evictOldestBrowserArtifactMetadata(input: {
@@ -129,13 +193,18 @@ export async function evictOldestBrowserArtifactMetadata(input: {
 }): Promise<
 	Readonly<{ stored: boolean; removedArtifactKeys: readonly string[] }>
 > {
-	return storageResult(
-		await request({
-			id: nextRequestId(),
-			operation: 'evict-oldest',
-			...input,
-		}),
-	);
+	clearMetadataCache();
+	try {
+		return storageResult(
+			await request({
+				id: nextRequestId(),
+				operation: 'evict-oldest',
+				...input,
+			}),
+		);
+	} finally {
+		clearMetadataCache();
+	}
 }
 
 export async function finishBrowserArtifactEviction(): Promise<void> {
@@ -192,6 +261,7 @@ function metadataWorker(): Worker {
 		createdWorker,
 		'Browser artifact metadata Worker',
 		(failure) => {
+			clearMetadataCache();
 			for (const pending of pendingRequests.values()) pending.reject(failure);
 			pendingRequests.clear();
 			if (worker === createdWorker) worker = null;

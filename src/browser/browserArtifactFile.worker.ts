@@ -63,6 +63,17 @@ type Response =
 	  }>;
 
 let directoryPromise: Promise<FileSystemDirectoryHandle> | null = null;
+const completedArtifactsLimit = 2048;
+const completedArtifacts = new Set<string>();
+
+function rememberCompletedArtifact(artifactKey: string): void {
+	if (completedArtifacts.has(artifactKey)) return;
+	if (completedArtifacts.size >= completedArtifactsLimit) {
+		const oldest = completedArtifacts.values().next().value;
+		if (oldest !== undefined) completedArtifacts.delete(oldest);
+	}
+	completedArtifacts.add(artifactKey);
+}
 
 self.addEventListener('message', (event: MessageEvent<Request>) => {
 	void handleRequest(event.data).then(
@@ -119,8 +130,10 @@ async function inspectFile(artifact: Artifact): Promise<
 		findFile(directory, names.binary),
 		findFile(directory, names.completion),
 	]);
-	if (binaryHandle === null || completionHandle === null)
+	if (binaryHandle === null || completionHandle === null) {
+		completedArtifacts.delete(artifact.artifactKey);
 		return { inspection: missingAll(chunkCount), binaryFile: null };
+	}
 	const [binaryFile, completionFile] = await Promise.all([
 		binaryHandle.getFile(),
 		completionHandle.getFile(),
@@ -131,12 +144,33 @@ async function inspectFile(artifact: Artifact): Promise<
 		clearTruncatedChunks(bytes, binaryFile.size, artifact.size);
 		completion = parseBrowserArtifactFileCompletion(chunkCount, bytes);
 	} catch {
+		completedArtifacts.delete(artifact.artifactKey);
 		return { inspection: missingAll(chunkCount), binaryFile: null };
 	}
+	if (completion.complete) rememberCompletedArtifact(artifact.artifactKey);
+	else completedArtifacts.delete(artifact.artifactKey);
 	return { inspection: completion, binaryFile };
 }
 
 async function read(artifact: Artifact): Promise<WorkerResult> {
+	if (completedArtifacts.has(artifact.artifactKey)) {
+		try {
+			const directory = await openDirectory();
+			const names = await browserArtifactStorageNames(artifact.artifactKey);
+			const binaryHandle = await findFile(directory, names.binary);
+			if (binaryHandle !== null) {
+				const binaryFile = await binaryHandle.getFile();
+				if (binaryFile.size === artifact.size) {
+					const binary = await binaryFile.arrayBuffer();
+					if (binary.byteLength === artifact.size) return { binary };
+				}
+			}
+		} catch (cause) {
+			if (!(cause instanceof DOMException && cause.name === 'NotFoundError'))
+				throw cause;
+		}
+		completedArtifacts.delete(artifact.artifactKey);
+	}
 	const inspected = await inspectFile(artifact);
 	if (!inspected.inspection.complete) return inspected.inspection;
 	if (inspected.binaryFile === null)
@@ -171,6 +205,7 @@ async function write(
 	const { binary: binaryName, completion: completionName } =
 		await browserArtifactStorageNames(artifact.artifactKey);
 	let step = 'openDirectory';
+	let completed = false;
 	try {
 		const directory = await openDirectory();
 		step = 'usage.begin';
@@ -259,6 +294,10 @@ async function write(
 						throw new Error(
 							'Browser artifact OPFS completion write was partial',
 						);
+					completed = parseBrowserArtifactFileCompletion(
+						chunkCount,
+						completion,
+					).complete;
 					reportSize(`/${binaryName}`, binaryAccess.getSize());
 					reportSize(`/${completionName}`, completionAccess.getSize());
 					step = 'close';
@@ -272,6 +311,8 @@ async function write(
 				step = 'usage.commit';
 			},
 		);
+		if (completed) rememberCompletedArtifact(artifact.artifactKey);
+		else completedArtifacts.delete(artifact.artifactKey);
 	} catch (cause) {
 		const name =
 			cause instanceof Error || cause instanceof DOMException
