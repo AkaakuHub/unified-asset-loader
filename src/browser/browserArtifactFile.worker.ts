@@ -96,7 +96,7 @@ async function inspect(artifact: Artifact): Promise<Inspection> {
 async function inspectFile(artifact: Artifact): Promise<
 	Readonly<{
 		inspection: Inspection;
-		binaryHandle: FileSystemFileHandle | null;
+		binaryFile: File | null;
 	}>
 > {
 	const chunkCount = browserArtifactChunkCount(artifact.size);
@@ -107,7 +107,7 @@ async function inspectFile(artifact: Artifact): Promise<
 		findFile(directory, names.completion),
 	]);
 	if (binaryHandle === null || completionHandle === null)
-		return { inspection: missingAll(chunkCount), binaryHandle: null };
+		return { inspection: missingAll(chunkCount), binaryFile: null };
 	const [binaryFile, completionFile] = await Promise.all([
 		binaryHandle.getFile(),
 		completionHandle.getFile(),
@@ -118,28 +118,22 @@ async function inspectFile(artifact: Artifact): Promise<
 		clearTruncatedChunks(bytes, binaryFile.size, artifact.size);
 		completion = parseBrowserArtifactFileCompletion(chunkCount, bytes);
 	} catch {
-		return { inspection: missingAll(chunkCount), binaryHandle: null };
+		return { inspection: missingAll(chunkCount), binaryFile: null };
 	}
-	return { inspection: completion, binaryHandle };
+	return { inspection: completion, binaryFile };
 }
 
 async function read(artifact: Artifact): Promise<WorkerResult> {
 	const inspected = await inspectFile(artifact);
 	if (!inspected.inspection.complete) return inspected.inspection;
-	if (inspected.binaryHandle === null)
+	if (inspected.binaryFile === null)
 		throw new Error('Browser artifact OPFS complete file is absent');
-	const access = await createSyncAccessHandle(inspected.binaryHandle, 'asset');
-	try {
-		if (access.getSize() !== artifact.size)
-			throw new Error('Browser artifact OPFS file length differs');
-		const binary = new ArrayBuffer(artifact.size);
-		const readBytes = access.read(new Uint8Array(binary));
-		if (readBytes !== artifact.size)
-			throw new Error('Browser artifact OPFS file read was partial');
-		return { binary };
-	} finally {
-		access.close();
-	}
+	if (inspected.binaryFile.size !== artifact.size)
+		throw new Error('Browser artifact OPFS file length differs');
+	const binary = await inspected.binaryFile.arrayBuffer();
+	if (binary.byteLength !== artifact.size)
+		throw new Error('Browser artifact OPFS file read was partial');
+	return { binary };
 }
 
 async function write(

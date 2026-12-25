@@ -307,21 +307,23 @@ async function removeArtifact(
 	);
 	const { manifest, binary, completion } =
 		await browserArtifactStorageNames(artifactKey);
+	const manifestPath = `/${browserArtifactMetadataDirectoryName}/${browserArtifactManifestDirectoryName}/${manifest}`;
+	const binaryPath = `/${binary}`;
+	const completionPath = `/${completion}`;
 	await trackBrowserOpfsUsage(
 		browserArtifactOpfsDirectoryName,
 		directories.root,
 		artifactKey,
-		[
-			`/${browserArtifactMetadataDirectoryName}/${browserArtifactManifestDirectoryName}/${manifest}`,
-			`/${binary}`,
-			`/${completion}`,
-		],
-		async () => {
+		[manifestPath, binaryPath, completionPath],
+		async (reportSize) => {
 			await Promise.all([
 				removeFile(directories.artifacts, manifest),
 				removeFile(directories.root, binary),
 				removeFile(directories.root, completion),
 			]);
+			reportSize(manifestPath, 0);
+			reportSize(binaryPath, 0);
+			reportSize(completionPath, 0);
 		},
 	);
 }
@@ -602,13 +604,15 @@ async function removeAlias(
 	alias: string,
 ): Promise<void> {
 	const name = await browserArtifactAliasStorageKey(alias);
+	const path = `/${browserArtifactMetadataDirectoryName}/${browserArtifactAliasDirectoryName}/${name}`;
 	await trackBrowserOpfsUsage(
 		browserArtifactOpfsDirectoryName,
 		directories.root,
 		`alias:${name}`,
-		[
-			`/${browserArtifactMetadataDirectoryName}/${browserArtifactAliasDirectoryName}/${name}`,
-		],
-		() => removeFile(directories.aliases, name),
+		[path],
+		async (reportSize) => {
+			await removeFile(directories.aliases, name);
+			reportSize(path, 0);
+		},
 	);
 }
