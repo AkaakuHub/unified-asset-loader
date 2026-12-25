@@ -47,7 +47,7 @@ export type BrowserArtifactMetadataRequest =
 
 export type BrowserArtifactMetadataResult =
 	| BrowserArtifactMetadataEntry
-	| readonly BrowserArtifactMetadataEntry[]
+	| readonly BrowserArtifactCachedAlias[]
 	| Readonly<{
 			stored: boolean;
 			removedArtifactKeys: readonly string[];

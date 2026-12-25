@@ -95,11 +95,7 @@ async function handleRequest(
 		return await readMetadataEntry(directories, request.alias);
 	if (request.operation === 'read-prefix') {
 		const aliases = await readAllAliases(directories);
-		return await mapWithConcurrency(
-			aliases.filter(({ alias }) => alias.startsWith(request.prefix)),
-			browserArtifactRuntimeCapacity().fileParallelism,
-			(alias) => readMetadataEntryForAlias(directories, alias),
-		);
+		return aliases.filter(({ alias }) => alias.startsWith(request.prefix));
 	}
 	if (request.operation === 'put-metadata')
 		return await putMetadataAlias(directories, request.alias, request.metadata);
@@ -215,15 +211,16 @@ async function deleteAliases(
 	await Promise.all(
 		deleted.map(({ alias }) => removeAlias(directories, alias)),
 	);
-	const remainingAliases =
-		loadedAliases === undefined
-			? await readAllAliases(directories)
-			: aliases.filter(({ alias }) => !deletedAliasSet.has(alias));
 	const candidateArtifactKeys = new Set(
 		deleted.flatMap(({ artifactKey }) =>
 			artifactKey === null ? [] : [artifactKey],
 		),
 	);
+	if (candidateArtifactKeys.size === 0) return { removedArtifactKeys: [] };
+	const remainingAliases =
+		loadedAliases === undefined
+			? await readAllAliases(directories)
+			: aliases.filter(({ alias }) => !deletedAliasSet.has(alias));
 	const removedArtifactKeys: string[] = [];
 	for (const artifactKey of candidateArtifactKeys) {
 		if (

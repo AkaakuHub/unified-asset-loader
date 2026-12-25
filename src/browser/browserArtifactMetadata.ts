@@ -3,13 +3,12 @@ import {
 	observeBrowserWorkerFailure,
 	retryBrowserWorkerRead,
 } from '../application/scheduling/browserWorkerFailure.ts';
-import {
-	type BrowserArtifactCachedAlias,
-	type BrowserArtifactCachedArtifact,
-	parseBrowserArtifactCachedAlias,
-	parseBrowserArtifactCachedArtifact,
+import type {
+	BrowserArtifactCachedAlias,
+	BrowserArtifactCachedArtifact,
 } from '../domain/browserArtifactCacheRecord.ts';
 import type {
+	BrowserArtifactMetadataEntry,
 	BrowserArtifactMetadataRequest,
 	BrowserArtifactMetadataResponse,
 	BrowserArtifactMetadataResult,
@@ -18,11 +17,6 @@ import type {
 type PendingRequest = Readonly<{
 	resolve(value: BrowserArtifactMetadataResult): void;
 	reject(cause: Error): void;
-}>;
-
-type BrowserArtifactMetadataEntry = Readonly<{
-	alias: BrowserArtifactCachedAlias;
-	artifact: BrowserArtifactCachedArtifact | null;
 }>;
 
 let worker: Worker | null = null;
@@ -76,7 +70,7 @@ export async function readBrowserArtifactMetadata(
 				alias,
 			}),
 	);
-	const entry = result === null ? null : parseMetadataEntry(result);
+	const entry = result === null ? null : expectMetadataEntry(result);
 	if (generation === metadataCacheGeneration) cacheMetadataEntry(alias, entry);
 	return entry;
 }
@@ -92,9 +86,9 @@ export async function readBrowserArtifactMetadataByPrefix(
 				prefix,
 			}),
 	);
-	if (!Array.isArray(result))
+	if (!Array.isArray(result) || !result.every(isCachedAlias))
 		throw new Error('Browser artifact OPFS alias list response is invalid');
-	return result.map((value) => parseMetadataEntry(value).alias);
+	return result;
 }
 
 export async function writeBrowserArtifactMetadata(input: {
@@ -310,20 +304,20 @@ function isStorageResult(value: unknown): value is Readonly<{
 	);
 }
 
-function parseMetadataEntry(value: unknown): Readonly<{
-	alias: BrowserArtifactCachedAlias;
-	artifact: BrowserArtifactCachedArtifact | null;
-}> {
-	if (!isRecord(value) || !('alias' in value) || !('artifact' in value))
+function isCachedAlias(value: unknown): value is BrowserArtifactCachedAlias {
+	return isRecord(value) && typeof value.alias === 'string';
+}
+
+function expectMetadataEntry(value: unknown): BrowserArtifactMetadataEntry {
+	if (
+		!isRecord(value) ||
+		!('alias' in value) ||
+		!('artifact' in value) ||
+		!isCachedAlias(value.alias) ||
+		(value.artifact !== null && !isRecord(value.artifact))
+	)
 		throw new Error('Browser artifact OPFS alias response is invalid');
-	const alias = parseBrowserArtifactCachedAlias(value.alias);
-	const artifact =
-		value.artifact === null
-			? null
-			: parseBrowserArtifactCachedArtifact(value.artifact);
-	if (alias === null || (value.artifact !== null && artifact === null))
-		throw new Error('Browser artifact OPFS cache entry is invalid');
-	return { alias, artifact };
+	return value as BrowserArtifactMetadataEntry;
 }
 
 function parseArtifactKeyList(values: readonly unknown[]): readonly string[] {
