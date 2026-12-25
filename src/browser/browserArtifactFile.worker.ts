@@ -215,26 +215,29 @@ async function write(
 			artifact.artifactKey,
 			[`/${binaryName}`, `/${completionName}`],
 			async (reportSize) => {
-				step = 'bin.getFileHandle';
-				const binaryHandle = await directory.getFileHandle(binaryName, {
-					create: true,
-				});
-				step = 'completion.getFileHandle';
-				const completionHandle = await directory.getFileHandle(completionName, {
-					create: true,
-				});
-				step = 'bin.createSyncAccessHandle';
-				const binaryAccess = await createSyncAccessHandle(
-					binaryHandle,
-					'asset',
-				);
-				let completionAccess: BrowserArtifactSyncAccessHandle | undefined;
+				step = 'getFileHandles';
+				const [binaryHandle, completionHandle] = await Promise.all([
+					directory.getFileHandle(binaryName, { create: true }),
+					directory.getFileHandle(completionName, { create: true }),
+				]);
+				step = 'createSyncAccessHandles';
+				const [binaryAccessResult, completionAccessResult] =
+					await Promise.allSettled([
+						createSyncAccessHandle(binaryHandle, 'asset'),
+						createSyncAccessHandle(completionHandle, 'completion record'),
+					]);
+				if (binaryAccessResult.status === 'rejected') {
+					if (completionAccessResult.status === 'fulfilled')
+						completionAccessResult.value.close();
+					throw binaryAccessResult.reason;
+				}
+				if (completionAccessResult.status === 'rejected') {
+					binaryAccessResult.value.close();
+					throw completionAccessResult.reason;
+				}
+				const binaryAccess = binaryAccessResult.value;
+				const completionAccess = completionAccessResult.value;
 				try {
-					step = 'completion.createSyncAccessHandle';
-					completionAccess = await createSyncAccessHandle(
-						completionHandle,
-						'completion record',
-					);
 					step = 'completion.getSize';
 					const completion = createBrowserArtifactFileCompletion(chunkCount);
 					const completionSize = completionAccess.getSize();
