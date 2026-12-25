@@ -156,14 +156,14 @@ async function putMetadataAlias(
 	directories: CacheDirectories,
 	alias: string,
 	metadata: unknown,
-): Promise<null> {
-	await persistAlias(directories, {
+): Promise<BrowserArtifactMetadataEntry> {
+	const stored = await persistAlias(directories, {
 		alias,
 		artifactKey: null,
 		metadata,
 		lastAccessedAt: Date.now(),
 	});
-	return null;
+	return { alias: stored, artifact: null };
 }
 
 async function putArtifactAlias(
@@ -171,7 +171,7 @@ async function putArtifactAlias(
 	alias: string,
 	metadata: unknown,
 	artifact: BrowserArtifactCachedArtifact,
-): Promise<null> {
+): Promise<BrowserArtifactMetadataEntry> {
 	const existingArtifact = await readArtifact(
 		directories,
 		artifact.artifactKey,
@@ -182,13 +182,13 @@ async function putArtifactAlias(
 			: mergeBrowserArtifactCachedArtifact(existingArtifact, artifact);
 	if (existingArtifact === null || storedArtifact !== existingArtifact)
 		await persistArtifact(directories, storedArtifact);
-	await persistAlias(directories, {
+	const stored = await persistAlias(directories, {
 		alias,
 		artifactKey: artifact.artifactKey,
 		metadata,
 		lastAccessedAt: artifact.lastAccessedAt,
 	});
-	return null;
+	return { alias: stored, artifact: storedArtifact };
 }
 
 async function deleteAliases(
@@ -503,7 +503,11 @@ async function readArtifactFile(
 async function persistAlias(
 	directories: CacheDirectories,
 	alias: BrowserArtifactCachedAlias,
-): Promise<void> {
+): Promise<BrowserArtifactCachedAlias> {
+	const json = JSON.stringify(alias);
+	const stored = parseBrowserArtifactCachedAlias(JSON.parse(json));
+	if (stored === null)
+		throw new Error('Browser artifact OPFS alias record is invalid');
 	const name = await browserArtifactAliasStorageKey(alias.alias);
 	const path = `/${browserArtifactMetadataDirectoryName}/${browserArtifactAliasDirectoryName}/${name}`;
 	await trackBrowserOpfsUsage(
@@ -512,9 +516,10 @@ async function persistAlias(
 		`alias:${name}`,
 		[path],
 		async (reportSize) => {
-			reportSize(path, await writeJson(directories.aliases, name, alias));
+			reportSize(path, await writeJson(directories.aliases, name, json));
 		},
 	);
+	return stored;
 }
 
 async function persistArtifact(
@@ -529,7 +534,10 @@ async function persistArtifact(
 		artifact.artifactKey,
 		[path],
 		async (reportSize) => {
-			reportSize(path, await writeJson(directories.artifacts, name, artifact));
+			reportSize(
+				path,
+				await writeJson(directories.artifacts, name, JSON.stringify(artifact)),
+			);
 		},
 	);
 }
@@ -539,11 +547,8 @@ const utf8Encoder = new TextEncoder();
 async function writeJson(
 	directory: FileSystemDirectoryHandle,
 	name: string,
-	value: unknown,
+	serialized: string,
 ): Promise<number> {
-	const serialized = JSON.stringify(value);
-	if (serialized === undefined)
-		throw new Error('Browser artifact OPFS metadata is not serializable');
 	const bytes = utf8Encoder.encode(serialized);
 	const file = await directory.getFileHandle(name, { create: true });
 	const access = await createSyncAccessHandle(file);

@@ -23,28 +23,30 @@ let worker: Worker | null = null;
 let nextId = 0;
 const pendingRequests = new Map<number, PendingRequest>();
 const metadataCacheLimit = 2048;
-const metadataCache = new Map<string, BrowserArtifactMetadataEntry | null>();
-let metadataCacheGeneration = 0;
+type MetadataRead = Promise<BrowserArtifactMetadataEntry | null>;
+const metadataCache = new Map<string, MetadataRead>();
 
 function cacheMetadataEntry(
 	alias: string,
-	entry: BrowserArtifactMetadataEntry | null,
-): void {
-	if (metadataCache.has(alias)) metadataCache.delete(alias);
-	else if (metadataCache.size >= metadataCacheLimit) {
+	reading: MetadataRead,
+): MetadataRead {
+	metadataCache.delete(alias);
+	if (metadataCache.size >= metadataCacheLimit) {
 		const oldest = metadataCache.keys().next().value;
 		if (oldest !== undefined) metadataCache.delete(oldest);
 	}
-	metadataCache.set(alias, entry);
+	metadataCache.set(alias, reading);
+	void reading.catch(() => {
+		if (metadataCache.get(alias) === reading) metadataCache.delete(alias);
+	});
+	return reading;
 }
 
 function invalidateMetadataAliases(aliases: readonly string[]): void {
-	metadataCacheGeneration += 1;
 	for (const alias of aliases) metadataCache.delete(alias);
 }
 
 function invalidateMetadataPrefixes(prefixes: readonly string[]): void {
-	metadataCacheGeneration += 1;
 	if (!prefixes.length) return;
 	for (const alias of metadataCache.keys()) {
 		if (prefixes.some((prefix) => alias.startsWith(prefix)))
@@ -52,27 +54,21 @@ function invalidateMetadataPrefixes(prefixes: readonly string[]): void {
 	}
 }
 
-function clearMetadataCache(): void {
-	metadataCacheGeneration += 1;
-	metadataCache.clear();
+export function readBrowserArtifactMetadata(alias: string): MetadataRead {
+	return (
+		metadataCache.get(alias) ?? cacheMetadataEntry(alias, readEntry(alias))
+	);
 }
 
-export async function readBrowserArtifactMetadata(
-	alias: string,
-): Promise<BrowserArtifactMetadataEntry | null> {
-	if (metadataCache.has(alias)) return metadataCache.get(alias) ?? null;
-	const generation = metadataCacheGeneration;
-	const result = await retryBrowserWorkerRead(
-		async () =>
-			await request({
-				id: nextRequestId(),
-				operation: 'read',
-				alias,
-			}),
+async function readEntry(alias: string) {
+	const result = await retryBrowserWorkerRead(() =>
+		request({
+			id: nextRequestId(),
+			operation: 'read',
+			alias,
+		}),
 	);
-	const entry = result === null ? null : expectMetadataEntry(result);
-	if (generation === metadataCacheGeneration) cacheMetadataEntry(alias, entry);
-	return entry;
+	return result === null ? null : expectMetadataEntry(result);
 }
 
 export async function readBrowserArtifactMetadataByPrefix(
@@ -95,18 +91,14 @@ export async function writeBrowserArtifactMetadata(input: {
 	alias: string;
 	metadata: unknown;
 }): Promise<void> {
-	invalidateMetadataAliases([input.alias]);
-	try {
-		const result = await request({
+	await cacheMetadataEntry(
+		input.alias,
+		request({
 			id: nextRequestId(),
 			operation: 'put-metadata',
 			...input,
-		});
-		if (result !== null)
-			throw new Error('Browser artifact OPFS metadata response is invalid');
-	} finally {
-		invalidateMetadataAliases([input.alias]);
-	}
+		}).then(expectMetadataEntry),
+	);
 }
 
 export async function writeBrowserArtifactManifest(input: {
@@ -114,18 +106,14 @@ export async function writeBrowserArtifactManifest(input: {
 	metadata: unknown;
 	artifact: BrowserArtifactCachedArtifact;
 }): Promise<void> {
-	invalidateMetadataAliases([input.alias]);
-	try {
-		const result = await request({
+	await cacheMetadataEntry(
+		input.alias,
+		request({
 			id: nextRequestId(),
 			operation: 'put-artifact',
 			...input,
-		});
-		if (result !== null)
-			throw new Error('Browser artifact OPFS manifest response is invalid');
-	} finally {
-		invalidateMetadataAliases([input.alias]);
-	}
+		}).then(expectMetadataEntry),
+	);
 }
 
 export async function deleteBrowserArtifactMetadataAliases(input: {
@@ -167,7 +155,7 @@ export async function deleteBrowserArtifactMetadataPrefixes(input: {
 export async function invalidateBrowserArtifactMetadata(
 	artifactKey: string,
 ): Promise<readonly string[]> {
-	clearMetadataCache();
+	metadataCache.clear();
 	try {
 		return removedArtifactKeys(
 			await request({
@@ -177,7 +165,7 @@ export async function invalidateBrowserArtifactMetadata(
 			}),
 		);
 	} finally {
-		clearMetadataCache();
+		metadataCache.clear();
 	}
 }
 
@@ -187,7 +175,7 @@ export async function evictOldestBrowserArtifactMetadata(input: {
 }): Promise<
 	Readonly<{ stored: boolean; removedArtifactKeys: readonly string[] }>
 > {
-	clearMetadataCache();
+	metadataCache.clear();
 	try {
 		return storageResult(
 			await request({
@@ -197,7 +185,7 @@ export async function evictOldestBrowserArtifactMetadata(input: {
 			}),
 		);
 	} finally {
-		clearMetadataCache();
+		metadataCache.clear();
 	}
 }
 
@@ -255,7 +243,7 @@ function metadataWorker(): Worker {
 		createdWorker,
 		'Browser artifact metadata Worker',
 		(failure) => {
-			clearMetadataCache();
+			metadataCache.clear();
 			for (const pending of pendingRequests.values()) pending.reject(failure);
 			pendingRequests.clear();
 			if (worker === createdWorker) worker = null;
