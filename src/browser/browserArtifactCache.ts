@@ -152,6 +152,7 @@ export async function initializeBrowserArtifactCache(
 export async function writeBrowserArtifactChunks(
 	reference: BrowserArtifactReference,
 	chunks: readonly Readonly<{ index: number; bytes: Uint8Array }>[],
+	options?: Readonly<{ transfer?: boolean }>,
 ): Promise<void> {
 	assertArtifactReference(reference);
 	if (
@@ -163,10 +164,28 @@ export async function writeBrowserArtifactChunks(
 		throw new Error('Browser artifact chunk length differs');
 	const artifactKey = browserArtifactKey(reference);
 	protectArtifact(artifactKey);
+	let pendingChunks = chunks;
 	try {
 		if (
 			!(await writeWhileEvictingBrowserArtifacts(async () =>
-				writeBrowserArtifactFileChunks(reference, chunks),
+				writeBrowserArtifactFileChunks(
+					reference,
+					pendingChunks,
+					options?.transfer === true
+						? {
+								transfer: true,
+								onReturnedBuffers: (buffers) => {
+									if (buffers.length !== pendingChunks.length) return;
+									pendingChunks = pendingChunks.map((chunk, index) => {
+										const buffer = buffers[index];
+										return buffer === undefined
+											? chunk
+											: { index: chunk.index, bytes: new Uint8Array(buffer) };
+									});
+								},
+							}
+						: undefined,
+				),
 			))
 		)
 			throw new Error('Browser artifact cache quota is exhausted');

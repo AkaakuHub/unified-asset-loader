@@ -35,13 +35,25 @@ type Response =
 			ok: true;
 			result: WorkerResult;
 	  }>
-	| Readonly<{ id: number; ok: false; name: string; message: string }>;
+	| Readonly<{
+			id: number;
+			ok: false;
+			name: string;
+			message: string;
+			returnedChunks?: readonly ArrayBuffer[];
+	  }>;
 
 type PendingRequest = Readonly<{
 	id: number;
 
 	resolve(value: WorkerResult): void;
 	reject(cause: Error): void;
+	onReturnedBuffers?: (buffers: readonly ArrayBuffer[]) => void;
+}>;
+
+export type WriteBrowserArtifactFileChunksOptions = Readonly<{
+	transfer?: boolean;
+	onReturnedBuffers?: (buffers: readonly ArrayBuffer[]) => void;
 }>;
 
 let scheduler: WeightedTaskScheduler | null = null;
@@ -99,16 +111,14 @@ export async function readBrowserArtifactFile(
 export async function writeBrowserArtifactFileChunks(
 	artifact: BrowserArtifactReference,
 	chunks: readonly ArtifactChunk[],
+	options?: WriteBrowserArtifactFileChunksOptions,
 ): Promise<void> {
 	const weight = browserArtifactFileOperationWeight({
 		kind: 'write',
 		byteLength: chunks.reduce((sum, { bytes }) => sum + bytes.byteLength, 0),
 	});
 	const result = await artifactFileScheduler().schedule(weight, () => {
-		const transferred = chunks.map(({ index, bytes }) => ({
-			index,
-			bytes: Uint8Array.from(bytes).buffer,
-		}));
+		const transferred = prepareWriteChunks(chunks, options?.transfer === true);
 		return dispatch(
 			{
 				id: nextRequestId(),
@@ -117,10 +127,36 @@ export async function writeBrowserArtifactFileChunks(
 				chunks: transferred,
 			},
 			transferred.map((chunk) => chunk.bytes),
+			options?.onReturnedBuffers,
 		);
 	});
 	if (result !== null)
 		throw new Error('Browser artifact OPFS write response is invalid');
+}
+
+export function prepareWriteChunks(
+	chunks: readonly ArtifactChunk[],
+	transfer: boolean,
+): readonly Readonly<{ index: number; bytes: ArrayBuffer }>[] {
+	if (!transfer)
+		return chunks.map(({ index, bytes }) => ({
+			index,
+			bytes: Uint8Array.from(bytes).buffer,
+		}));
+	const transferredBuffers = new Set<ArrayBuffer>();
+	return chunks.map(({ index, bytes }) => {
+		const buffer = bytes.buffer;
+		if (
+			buffer instanceof ArrayBuffer &&
+			bytes.byteOffset === 0 &&
+			bytes.byteLength === buffer.byteLength &&
+			!transferredBuffers.has(buffer)
+		) {
+			transferredBuffers.add(buffer);
+			return { index, bytes: buffer };
+		}
+		return { index, bytes: Uint8Array.from(bytes).buffer };
+	});
 }
 
 function request(operation: Request, weight: number): Promise<WorkerResult> {
@@ -131,12 +167,14 @@ function request(operation: Request, weight: number): Promise<WorkerResult> {
 function dispatch(
 	operation: Request,
 	transfer: Transferable[],
+	onReturnedBuffers?: (buffers: readonly ArrayBuffer[]) => void,
 ): Promise<WorkerResult> {
 	return new Promise<WorkerResult>((resolve, reject) => {
 		const pending: PendingRequest = {
 			id: operation.id,
 			resolve,
 			reject,
+			...(onReturnedBuffers !== undefined ? { onReturnedBuffers } : {}),
 		};
 		const worker = takeWorker();
 		activeRequests.set(worker, pending);
@@ -184,12 +222,15 @@ function createWorker(): Worker {
 		if (pending === undefined || pending.id !== event.data.id) return;
 		activeRequests.delete(worker);
 		if (event.data.ok) pending.resolve(event.data.result);
-		else
+		else {
+			if (event.data.returnedChunks !== undefined)
+				pending.onReturnedBuffers?.(event.data.returnedChunks);
 			pending.reject(
 				event.data.name === 'Error'
 					? new Error(event.data.message)
 					: new DOMException(event.data.message, event.data.name),
 			);
+		}
 		idleWorkers.push(worker);
 	});
 	observeBrowserWorkerFailure(

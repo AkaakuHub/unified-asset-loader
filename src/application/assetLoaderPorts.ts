@@ -29,7 +29,10 @@ export type ArtifactTransferRequest = Readonly<{
 	missingIndexes: readonly number[];
 	parallelism: number;
 	signal: AbortSignal;
-	write(chunks: readonly ArtifactChunk[]): Promise<void>;
+	write(
+		chunks: readonly ArtifactChunk[],
+		options?: Readonly<{ transfer?: boolean }>,
+	): Promise<void>;
 	report(
 		progress: Readonly<{ networkReceivedBytes: number; savedBytes: number }>,
 	): void;
@@ -51,6 +54,7 @@ export type AssetLoaderPorts = Readonly<{
 		writeChunks(
 			reference: BrowserArtifactReference,
 			chunks: readonly ArtifactChunk[],
+			options?: Readonly<{ transfer?: boolean }>,
 		): Promise<void>;
 	}>;
 	capacity(): BrowserArtifactResourceCapacity;

@@ -16,7 +16,10 @@ export async function fetchMissingContentAddressedArtifactChunks(input: {
 	missingIndexes: readonly number[];
 	parallelism: number;
 	signal: AbortSignal;
-	write(chunks: readonly DownloadedArtifactChunk[]): Promise<void>;
+	write(
+		chunks: readonly DownloadedArtifactChunk[],
+		options?: Readonly<{ transfer?: boolean }>,
+	): Promise<void>;
 	report(
 		progress: Readonly<{
 			networkReceivedBytes: number;
@@ -47,7 +50,7 @@ export async function fetchMissingContentAddressedArtifactChunks(input: {
 		);
 		networkReceivedBytes += batchBytes;
 		input.report({ networkReceivedBytes, savedBytes });
-		await input.write(batch);
+		await input.write(batch, { transfer: true });
 		savedBytes += batchBytes;
 		input.report({ networkReceivedBytes, savedBytes });
 	}

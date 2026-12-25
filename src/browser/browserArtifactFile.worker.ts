@@ -54,7 +54,13 @@ type Response =
 			ok: true;
 			result: WorkerResult;
 	  }>
-	| Readonly<{ id: number; ok: false; name: string; message: string }>;
+	| Readonly<{
+			id: number;
+			ok: false;
+			name: string;
+			message: string;
+			returnedChunks?: readonly ArrayBuffer[];
+	  }>;
 
 let directoryPromise: Promise<FileSystemDirectoryHandle> | null = null;
 
@@ -68,13 +74,20 @@ self.addEventListener('message', (event: MessageEvent<Request>) => {
 			} else self.postMessage(response);
 		},
 		(cause: unknown) => {
+			const returnedChunks =
+				event.data.operation === 'write'
+					? event.data.chunks.map((chunk) => chunk.bytes)
+					: undefined;
 			const response: Response = {
 				id: event.data.id,
 				ok: false,
 				name: cause instanceof Error ? cause.name : 'Error',
 				message: `OPFS file ${event.data.operation}: ${unknownErrorMessage(cause)}`,
+				...(returnedChunks !== undefined ? { returnedChunks } : {}),
 			};
-			self.postMessage(response);
+			if (returnedChunks !== undefined)
+				self.postMessage(response, { transfer: [...returnedChunks] });
+			else self.postMessage(response);
 		},
 	);
 });

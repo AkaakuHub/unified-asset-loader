@@ -549,8 +549,8 @@ export function createUnifiedAssetLoader(ports: AssetLoaderPorts) {
 							missingIndexes,
 							parallelism: capacity.rangeParallelism,
 							signal,
-							write: async (chunks) =>
-								await writeBrowserArtifactChunks(reference, chunks),
+							write: async (chunks, options) =>
+								await writeBrowserArtifactChunks(reference, chunks, options),
 							report,
 						}),
 				);
