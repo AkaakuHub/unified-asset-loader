@@ -1,6 +1,10 @@
 const databases = new Map<string, Promise<IDBDatabase>>();
 const initializedDirectories = new Map<string, boolean>();
+const pendingUpdates = new Map<string, Map<string, number>>();
+const flushTimers = new Map<string, ReturnType<typeof setTimeout>>();
+const activeFlushes = new Map<string, Promise<void>>();
 const totalKey = 'total';
+const flushDelayMs = 100;
 
 function openDatabase(directory: string): Promise<IDBDatabase> {
 	const existing = databases.get(directory);
@@ -38,6 +42,7 @@ function usageLock(directory: string): string {
 
 export async function readBrowserOpfsUsage(directory: string): Promise<number> {
 	return navigator.locks.request(usageLock(directory), async () => {
+		await flushPendingSizes(directory);
 		const db = await openDatabase(directory);
 		const transaction = db.transaction(['sizes', 'pending']);
 		const pending = transaction.objectStore('pending');
@@ -106,10 +111,69 @@ export async function trackBrowserOpfsUsage<T>(
 					const fallback = await readFileSizes(root, missing);
 					for (const [path, size] of fallback) reported.set(path, size);
 				}
-				await recordSizes(db, reported, []);
+				enqueueSizeUpdates(directory, reported);
 			}
 		}),
 	);
+}
+
+function enqueueSizeUpdates(
+	directory: string,
+	changes: ReadonlyMap<string, number>,
+): void {
+	if (changes.size === 0) return;
+	let pending = pendingUpdates.get(directory);
+	if (pending === undefined) {
+		pending = new Map<string, number>();
+		pendingUpdates.set(directory, pending);
+	}
+	for (const [path, size] of changes) {
+		pending.set(path, size);
+	}
+	const existingTimer = flushTimers.get(directory);
+	if (existingTimer !== undefined) clearTimeout(existingTimer);
+	const timer = setTimeout(() => {
+		flushTimers.delete(directory);
+		void flushPendingSizes(directory);
+	}, flushDelayMs);
+	flushTimers.set(directory, timer);
+}
+
+async function flushPendingSizes(directory: string): Promise<void> {
+	const timer = flushTimers.get(directory);
+	if (timer !== undefined) {
+		clearTimeout(timer);
+		flushTimers.delete(directory);
+	}
+	const existing = activeFlushes.get(directory);
+	if (existing !== undefined) {
+		await existing;
+		if (pendingUpdates.has(directory)) {
+			await flushPendingSizes(directory);
+		}
+		return;
+	}
+	const changes = pendingUpdates.get(directory);
+	if (changes === undefined || changes.size === 0) {
+		pendingUpdates.delete(directory);
+		return;
+	}
+	pendingUpdates.delete(directory);
+	const flushing = (async () => {
+		try {
+			const db = await openDatabase(directory);
+			await recordSizes(db, changes, []);
+		} catch (error) {
+			console.warn('Failed to flush pending OPFS usage sizes:', error);
+		} finally {
+			activeFlushes.delete(directory);
+		}
+	})();
+	activeFlushes.set(directory, flushing);
+	await flushing;
+	if (pendingUpdates.has(directory)) {
+		await flushPendingSizes(directory);
+	}
 }
 
 async function recordSizes(
