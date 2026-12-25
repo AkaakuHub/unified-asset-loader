@@ -206,11 +206,7 @@ export async function deleteBrowserArtifactsByAliasPrefixes(
 	for (const prefix of prefixes) assertAlias(prefix);
 	if (prefixes.length === 0)
 		throw new Error('Browser artifact cache deletion prefixes are empty');
-	const affectedAliases = (
-		await Promise.all(prefixes.map(readBrowserArtifactMetadataByPrefix))
-	).flatMap((entries) => entries.map(({ alias }) => alias));
-	if (affectedAliases.length === 0) return;
-	await aliasInvalidation.run(affectedAliases, async () => {
+	await aliasInvalidation.runPrefixes(prefixes, async () => {
 		const removedArtifactKeys = await deleteBrowserArtifactMetadataPrefixes({
 			prefixes,
 			protectedArtifactKeys: [...protectedArtifacts.keys()],

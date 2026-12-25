@@ -118,13 +118,15 @@ async function handleRequest(
 		);
 	if (request.operation === 'delete-prefixes') {
 		const aliases = await readAllAliases(directories);
+		const matchingAliases = aliases
+			.filter(({ alias }) =>
+				request.prefixes.some((prefix) => alias.startsWith(prefix)),
+			)
+			.map(({ alias }) => alias);
+		if (matchingAliases.length === 0) return { removedArtifactKeys: [] };
 		return await deleteAliases(
 			directories,
-			aliases
-				.filter(({ alias }) =>
-					request.prefixes.some((prefix) => alias.startsWith(prefix)),
-				)
-				.map(({ alias }) => alias),
+			matchingAliases,
 			new Set(request.protectedArtifactKeys),
 			aliases,
 		);
