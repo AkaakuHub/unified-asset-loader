@@ -143,11 +143,20 @@ async function walk(
 	prefix: string,
 	sizes: Map<string, number>,
 ): Promise<void> {
+	const tasks: Promise<void>[] = [];
 	for await (const [name, handle] of directory.entries()) {
-		if (handle.kind === 'directory')
-			await walk(handle, `${prefix}${name}/`, sizes);
-		else sizes.set(`/${prefix}${name}`, (await handle.getFile()).size);
+		if (handle.kind === 'directory') {
+			tasks.push(walk(handle, `${prefix}${name}/`, sizes));
+		} else {
+			const filePath = `/${prefix}${name}`;
+			tasks.push(
+				handle.getFile().then((file) => {
+					sizes.set(filePath, file.size);
+				}),
+			);
+		}
 	}
+	await Promise.all(tasks);
 }
 
 async function readFileSizes(

@@ -535,6 +535,8 @@ async function persistArtifact(
 	);
 }
 
+const utf8Encoder = new TextEncoder();
+
 async function writeJson(
 	directory: FileSystemDirectoryHandle,
 	name: string,
@@ -543,7 +545,7 @@ async function writeJson(
 	const serialized = JSON.stringify(value);
 	if (serialized === undefined)
 		throw new Error('Browser artifact OPFS metadata is not serializable');
-	const bytes = new TextEncoder().encode(serialized);
+	const bytes = utf8Encoder.encode(serialized);
 	const file = await directory.getFileHandle(name, { create: true });
 	const access = await createSyncAccessHandle(file);
 	try {
