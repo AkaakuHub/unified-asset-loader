@@ -56,10 +56,11 @@ export type WriteBrowserArtifactFileChunksOptions = Readonly<{
 	onReturnedBuffers?: (buffers: readonly ArrayBuffer[]) => void;
 }>;
 
+const maximumInFlightPerWorker = 8;
+
 let scheduler: WeightedTaskScheduler | null = null;
 const workers: Worker[] = [];
-const idleWorkers: Worker[] = [];
-const activeRequests = new Map<Worker, PendingRequest>();
+const activeRequests = new Map<Worker, Map<number, PendingRequest>>();
 let nextId = 0;
 
 export async function inspectBrowserArtifactFile(
@@ -176,8 +177,15 @@ function dispatch(
 			reject,
 			...(onReturnedBuffers !== undefined ? { onReturnedBuffers } : {}),
 		};
-		const worker = takeWorker();
-		activeRequests.set(worker, pending);
+		const worker = selectWorker();
+		const workerRequests = activeRequests.get(worker);
+		if (workerRequests === undefined) {
+			reject(
+				new Error('Browser artifact OPFS worker scheduler is inconsistent'),
+			);
+			return;
+		}
+		workerRequests.set(operation.id, pending);
 		try {
 			worker.postMessage(operation, { transfer });
 		} catch (cause) {
@@ -192,21 +200,36 @@ function dispatch(
 	});
 }
 
-function takeWorker(): Worker {
-	const idle = idleWorkers.pop();
-	if (idle !== undefined) return idle;
-	if (workers.length >= browserArtifactRuntimeCapacity().fileParallelism)
+function selectWorker(): Worker {
+	let leastLoaded: Worker | undefined;
+	let leastLoad = Number.POSITIVE_INFINITY;
+	for (const worker of workers) {
+		const load = activeRequests.get(worker)?.size ?? 0;
+		if (load === 0) return worker;
+		if (load < leastLoad) {
+			leastLoaded = worker;
+			leastLoad = load;
+		}
+	}
+	if (workers.length < browserArtifactRuntimeCapacity().fileParallelism) {
+		const worker = createWorker();
+		workers.push(worker);
+		activeRequests.set(worker, new Map());
+		return worker;
+	}
+	if (leastLoaded === undefined)
 		throw new Error('Browser artifact OPFS worker scheduler is inconsistent');
-	const worker = createWorker();
-	workers.push(worker);
-	return worker;
+	return leastLoaded;
 }
 
 function artifactFileScheduler(): WeightedTaskScheduler {
 	if (scheduler !== null) return scheduler;
 	const capacity = browserArtifactRuntimeCapacity();
 	scheduler = new WeightedTaskScheduler(
-		capacity.fileParallelism,
+		Math.min(
+			capacity.maximumConcurrentTransfers,
+			capacity.fileParallelism * maximumInFlightPerWorker,
+		),
 		capacity.maximumActiveBytes,
 	);
 	return scheduler;
@@ -218,9 +241,11 @@ function createWorker(): Worker {
 		{ type: 'module' },
 	);
 	worker.addEventListener('message', (event: MessageEvent<Response>) => {
-		const pending = activeRequests.get(worker);
-		if (pending === undefined || pending.id !== event.data.id) return;
-		activeRequests.delete(worker);
+		const workerRequests = activeRequests.get(worker);
+		if (workerRequests === undefined) return;
+		const pending = workerRequests.get(event.data.id);
+		if (pending === undefined) return;
+		workerRequests.delete(event.data.id);
 		if (event.data.ok) pending.resolve(event.data.result);
 		else {
 			if (event.data.returnedChunks !== undefined)
@@ -231,7 +256,6 @@ function createWorker(): Worker {
 					: new DOMException(event.data.message, event.data.name),
 			);
 		}
-		idleWorkers.push(worker);
 	});
 	observeBrowserWorkerFailure(
 		worker,
@@ -242,15 +266,15 @@ function createWorker(): Worker {
 }
 
 function removeFailedWorker(worker: Worker, failure: Error): void {
-	const pending = activeRequests.get(worker);
-	if (pending !== undefined) {
-		activeRequests.delete(worker);
-		pending.reject(failure);
-	}
+	const workerRequests = activeRequests.get(worker);
+	activeRequests.delete(worker);
 	const workerIndex = workers.indexOf(worker);
 	if (workerIndex >= 0) workers.splice(workerIndex, 1);
-	const idleWorkerIndex = idleWorkers.indexOf(worker);
-	if (idleWorkerIndex >= 0) idleWorkers.splice(idleWorkerIndex, 1);
+	if (workerRequests !== undefined) {
+		for (const pending of workerRequests.values()) {
+			pending.reject(failure);
+		}
+	}
 }
 
 function nextRequestId(): number {
