@@ -63,16 +63,34 @@ const workers: Worker[] = [];
 const activeRequests = new Map<Worker, Map<number, PendingRequest>>();
 let nextId = 0;
 
-export async function inspectBrowserArtifactFile(
+const inspections = new Map<string, Promise<Inspection>>();
+
+function inspectionKey({ artifactKey, size }: Artifact) {
+	return size + ':' + artifactKey;
+}
+
+export function inspectBrowserArtifactFile(
 	artifact: BrowserArtifactReference,
 ): Promise<Inspection> {
+	const identity = artifactFileIdentity(artifact);
+	const key = inspectionKey(identity);
+	const pending = inspections.get(key);
+	if (pending) return pending;
+	const task = inspectFile(identity).finally(() => {
+		if (inspections.get(key) === task) inspections.delete(key);
+	});
+	inspections.set(key, task);
+	return task;
+}
+
+async function inspectFile(artifact: Artifact): Promise<Inspection> {
 	const result = await retryBrowserWorkerRead(
 		async () =>
 			await request(
 				{
 					id: nextRequestId(),
 					operation: 'inspect',
-					artifact: artifactFileIdentity(artifact),
+					artifact,
 				},
 				browserArtifactFileOperationWeight({ kind: 'inspect' }),
 			),
@@ -114,23 +132,31 @@ export async function writeBrowserArtifactFileChunks(
 	chunks: readonly ArtifactChunk[],
 	options?: WriteBrowserArtifactFileChunksOptions,
 ): Promise<void> {
+	const identity = artifactFileIdentity(artifact);
+	const key = inspectionKey(identity);
+	inspections.delete(key);
 	const weight = browserArtifactFileOperationWeight({
 		kind: 'write',
 		byteLength: chunks.reduce((sum, { bytes }) => sum + bytes.byteLength, 0),
 	});
-	const result = await artifactFileScheduler().schedule(weight, () => {
-		const transferred = prepareWriteChunks(chunks, options?.transfer === true);
-		return dispatch(
-			{
-				id: nextRequestId(),
-				operation: 'write',
-				artifact: artifactFileIdentity(artifact),
-				chunks: transferred,
-			},
-			transferred.map((chunk) => chunk.bytes),
-			options?.onReturnedBuffers,
-		);
-	});
+	const result = await artifactFileScheduler()
+		.schedule(weight, () => {
+			const transferred = prepareWriteChunks(
+				chunks,
+				options?.transfer === true,
+			);
+			return dispatch(
+				{
+					id: nextRequestId(),
+					operation: 'write',
+					artifact: identity,
+					chunks: transferred,
+				},
+				transferred.map((chunk) => chunk.bytes),
+				options?.onReturnedBuffers,
+			);
+		})
+		.finally(() => inspections.delete(key));
 	if (result !== null)
 		throw new Error('Browser artifact OPFS write response is invalid');
 }

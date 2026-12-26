@@ -101,11 +101,10 @@ function artifactReference(
 	size: number,
 ): BrowserArtifactReference {
 	return {
-		kind: 'content-addressed',
-		url,
+		assetPath: url,
+		checksum: 'v1',
 		size,
-		etag: null,
-		lastModified: null,
+		url: null,
 	};
 }
 
@@ -130,6 +129,11 @@ test('pipelines multiple inspect/read requests on a single worker, retries all o
 	try {
 		const firstInspect = inspectBrowserArtifactFile(
 			artifactReference('https://example.test/a.bin', 4),
+		);
+		const same = Array.from({ length: 7 }, () =>
+			inspectBrowserArtifactFile(
+				artifactReference('https://example.test/a.bin', 4),
+			),
 		);
 		const secondRead = readBrowserArtifactFile(
 			artifactReference('https://example.test/b.bin', 3),
@@ -165,6 +169,7 @@ test('pipelines multiple inspect/read requests on a single worker, retries all o
 			result: { missingIndexes: [0], complete: false },
 		});
 
+		expect(await Promise.all(same)).toEqual(Array(7).fill(await firstInspect));
 		expect(await firstInspect).toEqual({
 			missingIndexes: [0],
 			complete: false,
@@ -241,6 +246,18 @@ test('pipelines multiple inspect/read requests on a single worker, retries all o
 			'OPFS file write: quota exceeded',
 		);
 		expect(returned).toEqual([chunkBuffer]);
+		const again = inspectBrowserArtifactFile(
+			artifactReference('https://example.test/a.bin', 4),
+		);
+		await Promise.resolve();
+		const fresh = secondWorker?.posted.at(-1);
+		expect(fresh?.id).not.toBe(writeReq?.id);
+		secondWorker?.emitMessage({
+			id: fresh?.id,
+			ok: true,
+			result: { missingIndexes: [], complete: true },
+		});
+		expect((await again).complete).toBe(true);
 	} finally {
 		globalThis.Worker = originalWorker;
 		if (originalHardwareConcurrency !== undefined) {
