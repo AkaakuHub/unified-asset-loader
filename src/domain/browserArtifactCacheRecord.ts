@@ -1,7 +1,6 @@
 import {
 	type BrowserArtifactReference,
 	browserArtifactKey,
-	browserArtifactReferencesMatch,
 	isBrowserArtifactReference,
 } from './browserArtifactReference.ts';
 
@@ -96,10 +95,13 @@ export function mergeBrowserArtifactCachedArtifact(
 	if (
 		existing.artifactKey !== incoming.artifactKey ||
 		existing.reference.size !== incoming.reference.size ||
-		!browserArtifactReferencesMatch(existing.reference, incoming.reference)
+		browserArtifactKey(existing.reference) !== existing.artifactKey ||
+		browserArtifactKey(incoming.reference) !== incoming.artifactKey
 	)
 		throw new Error('Browser artifact cache identity differs');
-	return existing;
+	return existing.reference.url === incoming.reference.url
+		? existing
+		: incoming;
 }
 
 export function selectOldestAvailableBrowserArtifact(

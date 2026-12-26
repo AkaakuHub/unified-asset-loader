@@ -99,3 +99,28 @@ test('退避済みartifactのaliasとmanifestを在庫から除く', () => {
 		artifacts: [{ artifactKey: 'catalog:b', lastAccessedAt: 2 }],
 	});
 });
+
+test('内容とサイズが一致する場合だけ保存済みの配信先を更新する', () => {
+	const sha256 = '3'.repeat(64);
+	const reference = { sha256, size: 1024, url: `/old/${sha256}` };
+	const stored = {
+		artifactKey: browserArtifactKey(reference),
+		reference,
+		storage: 'opfs',
+		lastAccessedAt: 1,
+	} as const;
+	const moved = {
+		...stored,
+		reference: { ...reference, url: `/current/${sha256}` },
+		lastAccessedAt: 2,
+	};
+	expect(mergeBrowserArtifactCachedArtifact(stored, moved)).toBe(moved);
+	for (const change of [{ size: 1025 }, { sha256: '4'.repeat(64) }]) {
+		expect(() =>
+			mergeBrowserArtifactCachedArtifact(stored, {
+				...moved,
+				reference: { ...moved.reference, ...change },
+			}),
+		).toThrow();
+	}
+});
