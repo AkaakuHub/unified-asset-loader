@@ -1,5 +1,5 @@
 const databases = new Map<string, Promise<IDBDatabase>>();
-const initializedDirectories = new Map<string, boolean>();
+const initializedDirectories = new Set<string>();
 const pendingUpdates = new Map<string, Map<string, number>>();
 const flushTimers = new Map<string, ReturnType<typeof setTimeout>>();
 const activeFlushes = new Map<string, Promise<void>>();
@@ -9,16 +9,30 @@ const flushDelayMs = 100;
 function openDatabase(directory: string): Promise<IDBDatabase> {
 	const existing = databases.get(directory);
 	if (existing !== undefined) return existing;
+	function forget() {
+		if (databases.get(directory) !== opening) return;
+		databases.delete(directory);
+		initializedDirectories.delete(directory);
+	}
 	const opening = new Promise<IDBDatabase>((resolve, reject) => {
 		const request = indexedDB.open(`ual-opfs-usage:${directory}`, 1);
 		request.onupgradeneeded = () => {
 			request.result.createObjectStore('sizes');
 			request.result.createObjectStore('pending', { autoIncrement: true });
 		};
-		request.onsuccess = () => resolve(request.result);
+		request.onsuccess = () => {
+			const db = request.result;
+			db.onclose = forget;
+			db.onversionchange = () => {
+				db.close();
+				forget();
+			};
+			resolve(db);
+		};
 		request.onerror = () => reject(request.error);
 	});
 	databases.set(directory, opening);
+	void opening.catch(forget);
 	return opening;
 }
 
@@ -74,7 +88,7 @@ export async function readBrowserOpfsUsage(directory: string): Promise<number> {
 		store.put(total, totalKey);
 		update.objectStore('pending').clear();
 		await done;
-		initializedDirectories.set(directory, true);
+		initializedDirectories.add(directory);
 		return total;
 	});
 }
@@ -90,13 +104,13 @@ export async function trackBrowserOpfsUsage<T>(
 	return navigator.locks.request(lock, { mode: 'shared' }, () =>
 		navigator.locks.request(`${lock}:${scope}`, async () => {
 			const db = await openDatabase(directory);
-			let initialized = initializedDirectories.get(directory);
-			if (initialized === undefined) {
+			let initialized = initializedDirectories.has(directory);
+			if (!initialized) {
 				const current = await read<number | undefined>(
 					db.transaction('sizes').objectStore('sizes').get(totalKey),
 				);
 				initialized = current !== undefined;
-				initializedDirectories.set(directory, initialized);
+				if (initialized) initializedDirectories.add(directory);
 			}
 			const reported = new Map<string, number>();
 			const reportSize = (path: string, size: number) => {

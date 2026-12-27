@@ -1,4 +1,5 @@
 import { assertBrowserWorkerCrossOriginIsolated } from '../application/scheduling/browserWorkerFailure.ts';
+import { sharedInitialization } from '../application/scheduling/sharedInitialization.ts';
 import {
 	browserArtifactChunkCount,
 	browserArtifactChunkLength,
@@ -62,7 +63,12 @@ type Response =
 			returnedChunks?: readonly ArrayBuffer[];
 	  }>;
 
-let directoryPromise: Promise<FileSystemDirectoryHandle> | null = null;
+const openDirectory = sharedInitialization(async () => {
+	const root = await navigator.storage.getDirectory();
+	return root.getDirectoryHandle(browserArtifactOpfsDirectoryName, {
+		create: true,
+	});
+});
 const completedArtifactsLimit = 2048;
 const completedArtifacts = new Set<string>();
 
@@ -364,16 +370,6 @@ function missingAll(chunkCount: number): Inspection {
 		missingIndexes: Array.from({ length: chunkCount }, (_, index) => index),
 		complete: chunkCount === 0,
 	};
-}
-
-async function openDirectory(): Promise<FileSystemDirectoryHandle> {
-	if (directoryPromise !== null) return directoryPromise;
-	directoryPromise = navigator.storage.getDirectory().then((root) =>
-		root.getDirectoryHandle(browserArtifactOpfsDirectoryName, {
-			create: true,
-		}),
-	);
-	return directoryPromise;
 }
 
 async function findFile(

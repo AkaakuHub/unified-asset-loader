@@ -1,5 +1,6 @@
 import { assertBrowserWorkerCrossOriginIsolated } from '../application/scheduling/browserWorkerFailure.ts';
 import { mapWithConcurrency } from '../application/scheduling/mapWithConcurrency.ts';
+import { sharedInitialization } from '../application/scheduling/sharedInitialization.ts';
 import { SharedReadExclusiveWriteScheduler } from '../application/scheduling/sharedReadExclusiveWriteScheduler.ts';
 import {
 	type BrowserArtifactCachedAlias,
@@ -50,7 +51,7 @@ type CacheDirectories = Readonly<{
 	artifacts: FileSystemDirectoryHandle;
 }>;
 
-let directoriesPromise: Promise<CacheDirectories> | null = null;
+const openDirectories = sharedInitialization(initializeDirectories);
 let evictionInventory: BrowserArtifactEvictionInventory | null = null;
 const requestScheduler = new SharedReadExclusiveWriteScheduler();
 
@@ -338,12 +339,6 @@ function artifactReferenceCount(
 			count += 1;
 	}
 	return count;
-}
-
-async function openDirectories(): Promise<CacheDirectories> {
-	if (directoriesPromise !== null) return directoriesPromise;
-	directoriesPromise = initializeDirectories();
-	return directoriesPromise;
 }
 
 async function initializeDirectories(): Promise<CacheDirectories> {
