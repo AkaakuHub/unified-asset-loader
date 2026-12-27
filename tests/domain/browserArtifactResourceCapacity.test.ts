@@ -90,3 +90,24 @@ test('保存バッチはCPU・メモリ・端末の準備上限を超えない',
 	expect(size(64, 8, 'Linux')).toBe(8);
 	expect(size(128, 0.25, 'Linux')).toBe(8);
 });
+
+test('iOSの端末名が異なる場合もシーンと原本を同時に複数準備しない', () => {
+	for (const device of [
+		{ platform: 'iPad' },
+		{ platform: 'MacIntel', maxTouchPoints: 5 },
+		{
+			platform: '',
+			userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)',
+		},
+		{ platform: 'iOS' },
+	]) {
+		const capacity = browserArtifactResourceCapacity({
+			...device,
+			hardwareConcurrency: 8,
+			deviceMemoryGibibytes: undefined,
+		});
+		expect(capacity.scenePreparationParallelism).toBe(1);
+		expect(capacity.sourcePreparationParallelism).toBe(1);
+		expect(browserArtifactWriteBatchSize(capacity)).toBe(1);
+	}
+});

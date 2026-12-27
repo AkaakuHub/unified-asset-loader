@@ -11,6 +11,9 @@ export function browserArtifactRuntimeCapacity(): BrowserArtifactResourceCapacit
 		hardwareConcurrency: navigator.hardwareConcurrency,
 		deviceMemoryGibibytes: readDeviceMemoryGibibytes(),
 		platform: navigator.platform,
+		userAgent: navigator.userAgent,
+		maxTouchPoints:
+			'maxTouchPoints' in navigator ? navigator.maxTouchPoints : 0,
 	});
 	return capacity;
 }

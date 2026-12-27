@@ -16,7 +16,13 @@ export function browserArtifactResourceCapacity(input: {
 	hardwareConcurrency: number;
 	deviceMemoryGibibytes: number | undefined;
 	platform: string;
+	userAgent?: string;
+	maxTouchPoints?: number;
 }): BrowserArtifactResourceCapacity {
+	const mobileApple =
+		/^(iphone|ipad|ipod|ios)$/i.test(input.platform) ||
+		/iphone|ipad|ipod/i.test(input.userAgent ?? '') ||
+		(input.platform === 'MacIntel' && (input.maxTouchPoints ?? 0) > 1);
 	const parallelism = browserArtifactParallelism(input.hardwareConcurrency);
 	const fileParallelism = Math.max(1, Math.ceil(parallelism / 2));
 	const rangeParallelism = Math.max(1, Math.ceil(Math.sqrt(parallelism)));
@@ -30,10 +36,8 @@ export function browserArtifactResourceCapacity(input: {
 	return {
 		parallelism,
 		fileParallelism,
-		scenePreparationParallelism:
-			input.platform === 'iPhone' ? 1 : fileParallelism,
-		sourcePreparationParallelism:
-			input.platform === 'iPhone' ? 1 : maximumConcurrentTransfers,
+		scenePreparationParallelism: mobileApple ? 1 : fileParallelism,
+		sourcePreparationParallelism: mobileApple ? 1 : maximumConcurrentTransfers,
 		rangeParallelism,
 		maximumConcurrentTransfers,
 		maximumActiveBytes:
