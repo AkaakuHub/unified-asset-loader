@@ -78,7 +78,8 @@ export function browserArtifactTransferActiveBytes(
 		throw new Error('Browser artifact range parallelism is invalid');
 	if (!Number.isSafeInteger(chunkSize) || chunkSize < 1)
 		throw new Error('Browser artifact chunk size is invalid');
-	return Math.min(artifactSize, rangeParallelism * chunkSize);
+	// 保存中のバッチと先読み中の次のバッチが同時に残る。
+	return Math.min(artifactSize, 2 * rangeParallelism * chunkSize);
 }
 
 export function browserArtifactResponseActiveBytes(

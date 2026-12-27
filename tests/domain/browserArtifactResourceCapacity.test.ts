@@ -61,9 +61,9 @@ describe('browser artifact resource capacity', () => {
 	});
 });
 
-test('artifact全容量ではなく同時取得するrange batchだけを保持量にする', () => {
+test('artifact全容量ではなく保存中と先読み中のrange batchを保持量にする', () => {
 	expect(browserArtifactTransferActiveBytes(8_000, 4, 4_000)).toBe(8_000);
-	expect(browserArtifactTransferActiveBytes(80_000, 4, 4_000)).toBe(16_000);
+	expect(browserArtifactTransferActiveBytes(80_000, 4, 4_000)).toBe(32_000);
 });
 
 test('フルレスポンスは実サイズを同時保持量にする', () => {

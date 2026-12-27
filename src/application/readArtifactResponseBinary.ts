@@ -5,6 +5,19 @@ import {
 
 const progressReportIntervalBytes = 256 * 1024;
 
+export class ArtifactResponseSizeError extends Error {
+	constructor(
+		readonly receivedBytes: number,
+		expectedBytes: number,
+	) {
+		super(
+			receivedBytes > expectedBytes
+				? 'Browser artifact response exceeds expected size'
+				: 'Browser artifact response size differs',
+		);
+	}
+}
+
 export async function readArtifactResponseBinary(
 	response: Response,
 	expectedBytes: number,
@@ -19,8 +32,8 @@ export async function readArtifactResponseBinary(
 	const reader = response.body.getReader();
 	let receivedBytes = 0;
 	let reportedBytes = 0;
-	reportProgress?.(transferProgress(0, expectedBytes));
 	try {
+		reportProgress?.(transferProgress(0, expectedBytes));
 		for (;;) {
 			const chunk = await reader.read();
 			if (chunk.done) break;
@@ -28,7 +41,7 @@ export async function readArtifactResponseBinary(
 				throw new Error('Browser artifact response chunk is absent');
 			const nextReceivedBytes = receivedBytes + chunk.value.byteLength;
 			if (nextReceivedBytes > expectedBytes)
-				throw new Error('Browser artifact response exceeds expected size');
+				throw new ArtifactResponseSizeError(nextReceivedBytes, expectedBytes);
 			binary.set(chunk.value, receivedBytes);
 			receivedBytes = nextReceivedBytes;
 			if (
@@ -46,7 +59,7 @@ export async function readArtifactResponseBinary(
 		reader.releaseLock();
 	}
 	if (receivedBytes !== expectedBytes)
-		throw new Error('Browser artifact response size differs');
+		throw new ArtifactResponseSizeError(receivedBytes, expectedBytes);
 	if (reportedBytes !== receivedBytes)
 		reportProgress?.(transferProgress(receivedBytes, expectedBytes));
 	return binary;
